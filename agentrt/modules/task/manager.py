@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later OR Apache-2.0
 
 # AgentRT Python SDK - Task Manager Implementation
-# Version: 0.1.1
+# Version: 0.1.21
 # Last updated: 2026-03-24
 
 """
@@ -410,7 +410,7 @@ class TaskManager:
             List[TaskResult]: 所有任务结果列表
 
         Raises:
-            AgentOSError: 超时
+            AgentOSError: 超时，或任一任务失败（聚合全部失败原因后抛出）
 
         Example:
             >>> results = manager.wait_for_all(["task1", "task2"], timeout=60)
@@ -421,6 +421,7 @@ class TaskManager:
             return []
 
         results = [None] * len(task_ids)
+        errors: List[Tuple[int, Exception]] = []
 
         with ThreadPoolExecutor(max_workers=len(task_ids)) as executor:
             future_to_idx = {
@@ -432,8 +433,23 @@ class TaskManager:
                 idx = future_to_idx[future]
                 try:
                     results[idx] = future.result()
-                except AgentOSError:
-                    pass
+                except Exception as exc:  # noqa: BLE001 - 聚合后统一重抛
+                    errors.append((idx, exc))
+
+        if errors:
+            # 不得静默吞错：把每个失败任务的原因聚合到同一条错误中。
+            first_idx, first_exc = errors[0]
+            others = "; ".join(
+                f"{task_ids[i]}: {type(exc).__name__}: {exc}"
+                for i, exc in errors[1:]
+            )
+            detail = (
+                f"{len(errors)} 个任务在等待期间失败；首个 "
+                f"({task_ids[first_idx]}): {type(first_exc).__name__}: {first_exc}"
+            )
+            if others:
+                detail += f"；其余: {others}"
+            raise AgentOSError(detail, error_code=CODE_TASK_FAILED) from first_exc
 
         return [r for r in results if r is not None]
 

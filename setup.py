@@ -9,7 +9,7 @@ from setuptools import setup, find_packages
 
 setup(
     name="agentrt",
-    version="0.1.1",
+    version="0.1.21",
     description="AgentRT Python SDK - 官方多语言 SDK 集合",
     long_description=open("README.md", "r", encoding="utf-8").read() if __name__ == "__main__" else "",
     long_description_content_type="text/markdown",

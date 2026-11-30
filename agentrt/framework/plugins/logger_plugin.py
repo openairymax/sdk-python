@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later OR Apache-2.0
 
 # AgentRT 示例插件 - 日志记录器
-# Version: 0.1.1
+# Version: 0.1.21
 
 """
 LoggerPlugin 示例插件
