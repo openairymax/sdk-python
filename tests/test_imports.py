@@ -22,7 +22,8 @@ def test_imports():
     # 测试 client 模块
     print("\n[1/5] 测试 client 模块...")
     try:
-        from agentrt.client import Client, APIClient, MockClient
+        from agentrt.client import Client, APIClient
+        from agentrt.client.mock import MockClient
         print("  OK client 模块导入成功")
         print(f"    - Client: {Client}")
         print(f"    - APIClient: {APIClient}")
@@ -84,7 +85,7 @@ def test_imports():
             TaskStatus, MemoryLayer, Task, Memory, Session, Skill,
             CODE_TASK_FAILED, AgentOSError
         )
-        from agentrt.client import MockClient
+        from agentrt.client.mock import MockClient
         print("  OK 顶层模块导入成功")
     except Exception as e:
         print(f"  FAIL 顶层模块导入失败: {e}")
@@ -133,7 +134,8 @@ def test_functionality():
     
     # 测试 Mock 客户端
     print("\n[Mock 客户端测试]")
-    from agentrt.client import MockClient, APIResponse
+    from agentrt.client import APIResponse
+    from agentrt.client.mock import MockClient
     mock = MockClient()
     mock.get_handler = lambda path, opts: APIResponse(success=True, data={"id": "123"})
     response = mock.get("/api/v1/test")

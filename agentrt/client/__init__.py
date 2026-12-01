@@ -27,7 +27,8 @@ from .client import (
     HealthStatus,
     Metrics,
 )
-from .mock import MockClient
+# O-16：MockClient 不再从包顶层导出，测试请显式使用
+# ``from agentrt.client.mock import MockClient``。
 
 __all__ = [
     "Client",
@@ -37,5 +38,4 @@ __all__ = [
     "APIResponse",
     "HealthStatus",
     "Metrics",
-    "MockClient",
 ]

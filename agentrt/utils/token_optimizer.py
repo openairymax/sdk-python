@@ -38,6 +38,13 @@ class TokenPrecision(IntEnum):
     HIGH = 2         # 高精度（准确但较慢）
 
 
+class CompressionLevel(IntEnum):
+    """上下文压缩级别（L3 为真实 LLM 摘要压缩）"""
+    L1 = 1           # 原样返回（仅在超限时按字符截断）
+    L2 = 2           # 规则压缩：去空行/去重后按字符截断
+    L3 = 3           # 语义压缩：调用真实 LLM 生成摘要
+
+
 def standard_token_count(
     text: str,
     model_type: TokenModelType = TokenModelType.GENERIC,
@@ -534,6 +541,44 @@ class TokenBudget:
         return midnight.timestamp()
 
 
+def llm_summarize(
+    text: str,
+    llm_client: Optional[Any],
+    model: str = "gpt-4",
+    max_tokens: Optional[int] = None,
+) -> str:
+    """L3 语义压缩：调用真实 LLM 对上下文做摘要（无客户端时 fail-closed）。
+
+    Args:
+        text: 待压缩上下文
+        llm_client: 需提供 ``call(prompt, model)`` 的模型客户端
+        model: 模型名称
+        max_tokens: 期望摘要长度上限（作为提示词约束，不用于伪造结果）
+
+    Returns:
+        str: 模型产出的摘要文本
+
+    Raises:
+        RuntimeError: 未配置模型客户端、调用失败或返回空内容
+    """
+    if llm_client is None:
+        raise RuntimeError(
+            "L3 摘要压缩需要真实 LLM 客户端；未配置时拒绝以截断冒充语义压缩"
+        )
+    limit = f"，不超过 {max_tokens} tokens" if max_tokens else ""
+    prompt = (
+        "请对以下上下文做 L3 摘要压缩：保留全部关键事实、决策、行动项与约束，"
+        f"删除冗余与重复内容，输出简洁的要点式摘要{limit}。\n\n{text}"
+    )
+    response = llm_client.call(prompt, model)
+    content = getattr(response, "content", None)
+    if content is None and isinstance(response, dict):
+        content = response.get("content")
+    if not isinstance(content, str) or not content.strip():
+        raise RuntimeError("LLM 摘要返回空内容")
+    return content.strip()
+
+
 class ContextCompressor:
     """
     上下文压缩器
@@ -551,7 +596,12 @@ class ContextCompressor:
         >>> print(f"压缩后：{len(compressed)} tokens")
     """
     
-    def __init__(self, max_tokens: int = 2000):
+    def __init__(
+        self,
+        max_tokens: int = 2000,
+        llm_client: Optional[Any] = None,
+        model: str = "gpt-4",
+    ):
         """
         初始化压缩器
         
@@ -559,8 +609,14 @@ class ContextCompressor:
             max_tokens: 最大 Token 数
         """
         self.max_tokens = max_tokens
+        self.llm_client = llm_client
+        self.model = model
     
-    def compress(self, context: str) -> str:
+    def compress(
+        self,
+        context: str,
+        level: CompressionLevel = CompressionLevel.L1,
+    ) -> str:
         """
         压缩上下文
         
@@ -574,11 +630,29 @@ class ContextCompressor:
             实际实现需要调用 LLM 进行摘要
             这里提供基础框架
         """
-        # @future 智能压缩逻辑实现要点：
-        # 1. 计算当前 token 数（基于实际模型分词器）
-        # 2. 如果超出限制，进行摘要（提取关键实体和关系）
-        # 3. 保留关键信息（基于重要性评分）
-        # 4. 支持多种压缩策略（摘要、截断、抽取）
+        if self.estimate_tokens(context) <= self.max_tokens:
+            return context
+
+        if level == CompressionLevel.L3:
+            # 真实语义压缩：调用模型生成摘要，失败如实上抛，不以截断冒充。
+            return llm_summarize(
+                context,
+                self.llm_client,
+                model=self.model,
+                max_tokens=self.max_tokens,
+            )
+
+        if level == CompressionLevel.L2:
+            # 规则压缩：去空行并做行级去重
+            seen = set()
+            lines: List[str] = []
+            for line in context.splitlines():
+                stripped = line.strip()
+                if not stripped or stripped in seen:
+                    continue
+                seen.add(stripped)
+                lines.append(stripped)
+            context = "\n".join(lines)
         
         return context[:self.max_tokens * 4]  # 粗略估计
     
@@ -656,8 +730,8 @@ class TokenOptimizer:
             per_request_limit=per_request_limit
         )
         
-        self.compressor = ContextCompressor()
         self._llm_client = llm_client
+        self.compressor = ContextCompressor(llm_client=llm_client)
         
         # 统计信息
         self.total_tokens_used = 0

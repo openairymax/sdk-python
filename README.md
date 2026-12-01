@@ -18,19 +18,20 @@ The **Airymax Python SDK** (`agentrt`) is the production-grade Python interface 
 
 Agent applications built on this SDK are **runtime tenants**: they invoke system capabilities through the SDK rather than touching kernel internals directly. The SDK provides both synchronous (`AgentRT`) and asynchronous (`AsyncAgentRT`) entry points, full type annotations, context-manager support, OpenTelemetry integration, checkpoint-based resumption, and an LRU-backed token optimizer.
 
-## Double-Layer API Architecture
+## API Architecture
 
-Every Airymax SDK ships a top-level `AgentRTClient` that nests four resource clients, each covering one plane of the runtime:
+Python SDK 提供三层 API：
 
+- **便捷门面**：`AgentRT`（同步）与 `AsyncAgentRT`（异步），提供 `submit_task` / `write_memory` / `search_memory` / `close` 等扁平方法。
+- **传输层**：`agentrt.client` 中的 `Client` / `APIClient` 与 `ClientConfig`，提供带重试、超时与鉴权的 HTTP 能力。
+- **领域管理器**：`agentrt.modules` 下的 `TaskManager` / `MemoryManager` / `SessionManager` / `SkillManager`。
+
+```python
+from agentrt import AgentRT
+
+client = AgentRT(endpoint="http://localhost:18789", timeout=30, api_key="key")
 ```
-AgentRTClient
-├── CognitionClient   # Cognition plane: tasks / loops / inference
-├── SafetyClient      # Safety plane: audit / sandbox / policy
-├── ToolClient        # Tool plane: register / invoke / orchestrate
-└── ChatClient        # Chat plane: LLM routing / sessions / streaming
-```
 
-Python additionally offers the convenience facades `AgentRT` / `AsyncAgentRT`, which expose the four planes through ergonomic, fully-typed methods (e.g. `client.cognition.submit_task(...)`, `client.safety.audit(...)`, `client.tool.invoke(...)`, `client.chat.stream(...)`).
 
 ## Directory Structure
 
@@ -108,11 +109,11 @@ from agentrt import AgentRT
 
 client = AgentRT(endpoint="http://localhost:18789", timeout=30, api_key="key")
 
-task = client.cognition.submit_task('{"input": "analyze this data"}')
+task = client.submit_task('{"input": "analyze this data"}')
 result = task.wait(timeout=30)
 
-memory_id = client.memory.write("content", metadata={"tag": "important"})
-hits = client.memory.search("query", top_k=5)
+memory_id = client.write_memory("content", metadata={"tag": "important"})
+hits = client.search_memory("query", top_k=5)
 
 client.close()
 ```
@@ -124,10 +125,13 @@ import asyncio
 from agentrt import AsyncAgentRT
 
 async def main():
-    async with AsyncAgentRT(endpoint="http://localhost:18789") as client:
-        task = await client.cognition.submit_task("analyze data")
-        result = await task.wait(timeout=30)
+    client = AsyncAgentRT(endpoint="http://localhost:18789")
+    try:
+        task = await client.submit_task("analyze data")
+        result = await task.wait_async(timeout=30)
         print(result.output)
+    finally:
+        await client.close()
 
 asyncio.run(main())
 ```
@@ -136,15 +140,20 @@ asyncio.run(main())
 
 ```python
 from agentrt import AgentRT
-from agentrt.hooks import SecurityReminderHook, CostTrackerHook, AuditHook
+from agentrt.hooks import SecurityReminderHook, HookContext
 
 client = AgentRT(endpoint="http://localhost:18789")
-client.register_hook(SecurityReminderHook())
-client.register_hook(CostTrackerHook())
-client.register_hook(AuditHook(log_path="./logs/audit.jsonl"))
 
-# Hooks now observe on_agent_start / on_tool_call / on_llm_request / on_memory_write ...
-task = client.cognition.submit_task("summarize the report")
+# Hooks 为独立生命周期组件（agentrt.hooks），可单独调用：
+hook = SecurityReminderHook()
+result = hook.on_tool_call(
+    HookContext(event="on_tool_call"),
+    tool_name="shell",
+    tool_input="ls",
+)
+assert result.allowed
+
+task = client.submit_task("summarize the report")
 ```
 
 Custom hooks subclass `BaseHook` and override only the lifecycle events they need (`on_agent_start`, `on_agent_end`, `on_tool_call`, `on_tool_result`, `on_llm_request`, `on_llm_response`, `on_memory_read`, `on_memory_write`). Returning `HookResult(allowed=False)` aborts the pipeline.
@@ -152,7 +161,17 @@ Custom hooks subclass `BaseHook` and override only the lifecycle events they nee
 ## Configuration
 
 ```python
-from agentrt import AgentRT, ClientConfig
+from agentrt import AgentRT
+
+# 便捷门面：直接传连接参数
+client = AgentRT(
+    endpoint="http://localhost:18789",
+    timeout=30.0,
+    api_key="your-api-key",
+)
+
+# 低层传输：ClientConfig + Client
+from agentrt.client import Client, ClientConfig
 
 config = ClientConfig(
     endpoint="http://localhost:18789",
@@ -161,7 +180,7 @@ config = ClientConfig(
     api_key="your-api-key",
     user_agent="my-agent/1.0",
 )
-client = AgentRT(config=config)
+client = Client(config)
 ```
 
 Environment variables: `AGENTRT_ENDPOINT`, `AGENTRT_TIMEOUT`, `AGENTRT_API_KEY`.
