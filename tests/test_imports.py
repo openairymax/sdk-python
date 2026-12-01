@@ -82,8 +82,9 @@ def test_imports():
         from agentrt import (
             Client, TaskManager, MemoryManager, SessionManager, SkillManager,
             TaskStatus, MemoryLayer, Task, Memory, Session, Skill,
-            CODE_TASK_FAILED, AgentOSError, MockClient
+            CODE_TASK_FAILED, AgentOSError
         )
+        from agentrt.client import MockClient
         print("  OK 顶层模块导入成功")
     except Exception as e:
         print(f"  FAIL 顶层模块导入失败: {e}")
