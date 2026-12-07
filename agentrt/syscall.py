@@ -534,9 +534,10 @@ class SyscallProxy:
                 f"Please install it or set AGENTRT_LIB_PATH env var."
             )
 
+        # 不搜索 os.getcwd()：当前工作目录可能由不可信项目/上传内容控制，
+        # 从中加载同名动态库会被劫持执行任意代码（CWE-426/427）。
         search_paths = [
             os.path.dirname(os.path.abspath(__file__)),
-            os.getcwd(),
             os.environ.get('AGENTRT_LIB_PATH', ''),
             os.environ.get('AGENTRT_HOME', os.path.expanduser('~/.agentrt')) + '/lib',
             '/usr/lib',
