@@ -42,7 +42,7 @@ Version History:
     v0.1.0 (2026-06-02): 首个正式发行版本
 """
 
-__version__ = "0.1.1"
+__version__ = "0.1.2"
 __author__ = "SPHARX Ltd. - Airymax Team"
 __license__ = "AGPL-3.0-or-later OR Apache-2.0"
 
