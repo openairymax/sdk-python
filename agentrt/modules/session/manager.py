@@ -14,6 +14,7 @@ context management, and cleanup operations.
 Corresponds to Go SDK: modules/session/manager.go
 """
 
+from urllib.parse import quote
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
@@ -137,7 +138,7 @@ class SessionManager:
         if not session_id:
             raise AgentOSError("会话ID不能为空", error_code=CODE_MISSING_PARAMETER)
 
-        resp = self._api.get(f"/api/v1/sessions/{session_id}")
+        resp = self._api.get(f"/api/v1/sessions/{quote(str(session_id), safe='')}")
 
         data = extract_data_map(resp)
         if not data:
@@ -171,7 +172,7 @@ class SessionManager:
             raise AgentOSError("上下文键不能为空", error_code=CODE_MISSING_PARAMETER)
 
         self._api.post(
-            f"/api/v1/sessions/{session_id}/context",
+            f"/api/v1/sessions/{quote(str(session_id), safe='')}/context",
             {"key": key, "value": value}
         )
 
@@ -197,7 +198,7 @@ class SessionManager:
         if not session_id:
             raise AgentOSError("会话ID不能为空", error_code=CODE_MISSING_PARAMETER)
 
-        resp = self._api.get(f"/api/v1/sessions/{session_id}/context/{key}")
+        resp = self._api.get(f"/api/v1/sessions/{quote(str(session_id), safe='')}/context/{quote(str(key), safe='')}")
 
         data = extract_data_map(resp)
         if not data:
@@ -225,7 +226,7 @@ class SessionManager:
         if not session_id:
             raise AgentOSError("会话ID不能为空", error_code=CODE_MISSING_PARAMETER)
 
-        resp = self._api.get(f"/api/v1/sessions/{session_id}/context")
+        resp = self._api.get(f"/api/v1/sessions/{quote(str(session_id), safe='')}/context")
 
         data = extract_data_map(resp)
         if not data:
@@ -249,7 +250,7 @@ class SessionManager:
         if not session_id:
             raise AgentOSError("会话ID不能为空", error_code=CODE_MISSING_PARAMETER)
 
-        self._api.delete(f"/api/v1/sessions/{session_id}/context/{key}")
+        self._api.delete(f"/api/v1/sessions/{quote(str(session_id), safe='')}/context/{quote(str(key), safe='')}")
 
     def close(self, session_id: str) -> None:
         """
@@ -267,7 +268,7 @@ class SessionManager:
         if not session_id:
             raise AgentOSError("会话ID不能为空", error_code=CODE_MISSING_PARAMETER)
 
-        self._api.delete(f"/api/v1/sessions/{session_id}")
+        self._api.delete(f"/api/v1/sessions/{quote(str(session_id), safe='')}")
 
     def list(self, opts: Optional[ListOptions] = None) -> List[Session]:
         """
@@ -354,7 +355,7 @@ class SessionManager:
             raise AgentOSError("会话ID不能为空", error_code=CODE_MISSING_PARAMETER)
 
         resp = self._api.put(
-            f"/api/v1/sessions/{session_id}",
+            f"/api/v1/sessions/{quote(str(session_id), safe='')}",
             {"metadata": metadata}
         )
 
@@ -380,7 +381,7 @@ class SessionManager:
         if not session_id:
             raise AgentOSError("会话ID不能为空", error_code=CODE_MISSING_PARAMETER)
 
-        self._api.post(f"/api/v1/sessions/{session_id}/refresh", None)
+        self._api.post(f"/api/v1/sessions/{quote(str(session_id), safe='')}/refresh", None)
 
     def is_expired(self, session_id: str) -> bool:
         """

@@ -9,6 +9,7 @@
 Task class implementation for the AgentRT Python SDK.
 """
 
+from urllib.parse import quote
 import time
 from typing import Optional
 
@@ -43,7 +44,7 @@ class Task:
             TaskError: If there's an error querying the task status.
         """
         try:
-            response = self.client._request("GET", f"/api/v1/tasks/{self.task_id}")
+            response = self.client._request("GET", f"/api/v1/tasks/{quote(str(self.task_id), safe='')}")
             status_str = response.get("status")
             if not status_str:
                 raise TaskError("Invalid response from server: missing status")
@@ -76,7 +77,7 @@ class Task:
             TaskError: If there's an error querying the task status.
         """
         try:
-            response = await self.client._request("GET", f"/api/v1/tasks/{self.task_id}")
+            response = await self.client._request("GET", f"/api/v1/tasks/{quote(str(self.task_id), safe='')}")
             status_str = response.get("status")
             if not status_str:
                 raise TaskError("Invalid response from server: missing status")
@@ -116,7 +117,7 @@ class Task:
         while True:
             status = self.query()
             if status in (TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.CANCELLED):
-                response = self.client._request("GET", f"/api/v1/tasks/{self.task_id}")
+                response = self.client._request("GET", f"/api/v1/tasks/{quote(str(self.task_id), safe='')}")
                 return TaskResult(
                     id=self.task_id,
                     status=status,
@@ -149,7 +150,7 @@ class Task:
         while True:
             status = await self.query_async()
             if status in (TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.CANCELLED):
-                response = await self.client._request("GET", f"/api/v1/tasks/{self.task_id}")
+                response = await self.client._request("GET", f"/api/v1/tasks/{quote(str(self.task_id), safe='')}")
                 return TaskResult(
                     id=self.task_id,
                     status=status,
@@ -173,7 +174,7 @@ class Task:
             TaskError: If there's an error cancelling the task.
         """
         try:
-            response = self.client._request("POST", f"/api/v1/tasks/{self.task_id}/cancel")
+            response = self.client._request("POST", f"/api/v1/tasks/{quote(str(self.task_id), safe='')}/cancel")
             return response.get("success", False)
         except Exception as e:
             raise TaskError(f"Error cancelling task: {str(e)}")
@@ -189,7 +190,7 @@ class Task:
             TaskError: If there's an error cancelling the task.
         """
         try:
-            response = await self.client._request("POST", f"/api/v1/tasks/{self.task_id}/cancel")
+            response = await self.client._request("POST", f"/api/v1/tasks/{quote(str(self.task_id), safe='')}/cancel")
             return response.get("success", False)
         except Exception as e:
             raise TaskError(f"Error cancelling task: {str(e)}")

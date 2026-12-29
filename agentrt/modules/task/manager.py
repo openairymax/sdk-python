@@ -14,6 +14,7 @@ wait, cancel, and batch operations.
 Corresponds to Go SDK: modules/task/manager.go
 """
 
+from urllib.parse import quote
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
@@ -156,7 +157,7 @@ class TaskManager:
         """
         validate_required_string(task_id, "任务ID")
 
-        resp = self._api.get(f"/api/v1/tasks/{task_id}")
+        resp = self._api.get(f"/api/v1/tasks/{quote(str(task_id), safe='')}")
 
         data = validate_and_extract_data(resp, "任务详情响应格式异常", CODE_INVALID_RESPONSE)
 
@@ -221,7 +222,7 @@ class TaskManager:
 
             if timeout > 0 and (time.time() - start) > timeout:
                 raise AgentOSError(
-                    f"任务 {task_id} 超时",
+                    f"任务 {quote(str(task_id), safe='')} 超时",
                     error_code=CODE_TASK_TIMEOUT
                 )
 
@@ -242,7 +243,7 @@ class TaskManager:
         """
         validate_required_string(task_id, "任务ID")
 
-        self._api.post(f"/api/v1/tasks/{task_id}/cancel", None)
+        self._api.post(f"/api/v1/tasks/{quote(str(task_id), safe='')}/cancel", None)
 
     def list(self, opts: Optional[ListOptions] = None) -> List[Task]:
         """
@@ -281,7 +282,7 @@ class TaskManager:
         """
         validate_required_string(task_id, "任务ID")
 
-        self._api.delete(f"/api/v1/tasks/{task_id}")
+        self._api.delete(f"/api/v1/tasks/{quote(str(task_id), safe='')}")
 
     def get_result(self, task_id: str) -> TaskResult:
         """

@@ -9,6 +9,7 @@
 Session class implementation for the AgentRT Python SDK.
 """
 
+from urllib.parse import quote
 from typing import Optional, Dict, Any
 
 from .exceptions import SessionError
@@ -46,7 +47,7 @@ class Session:
         """
         try:
             data = {"key": key, "value": value}
-            response = self.client._request("POST", f"/api/v1/sessions/{self.session_id}/context", data)
+            response = self.client._request("POST", f"/api/v1/sessions/{quote(str(self.session_id), safe='')}/context", data)
             return response.get("success", False)
         except Exception as e:
             raise SessionError(f"Error setting session context: {str(e)}", cause=e)
@@ -67,7 +68,7 @@ class Session:
         """
         try:
             data = {"key": key, "value": value}
-            response = await self.client._request("POST", f"/api/v1/sessions/{self.session_id}/context", data)
+            response = await self.client._request("POST", f"/api/v1/sessions/{quote(str(self.session_id), safe='')}/context", data)
             return response.get("success", False)
         except Exception as e:
             raise SessionError(f"Error setting session context: {str(e)}", cause=e)
@@ -86,7 +87,7 @@ class Session:
             SessionError: If there's an error getting the context.
         """
         try:
-            response = self.client._request("GET", f"/api/v1/sessions/{self.session_id}/context/{key}")
+            response = self.client._request("GET", f"/api/v1/sessions/{quote(str(self.session_id), safe='')}/context/{quote(str(key), safe='')}")
             return response.get("value")
         except Exception as e:
             raise SessionError(f"Error getting session context: {str(e)}", cause=e)
@@ -105,7 +106,7 @@ class Session:
             SessionError: If there's an error getting the context.
         """
         try:
-            response = await self.client._request("GET", f"/api/v1/sessions/{self.session_id}/context/{key}")
+            response = await self.client._request("GET", f"/api/v1/sessions/{quote(str(self.session_id), safe='')}/context/{quote(str(key), safe='')}")
             return response.get("value")
         except Exception as e:
             raise SessionError(f"Error getting session context: {str(e)}", cause=e)
@@ -121,7 +122,7 @@ class Session:
             SessionError: If there's an error closing the session.
         """
         try:
-            response = self.client._request("DELETE", f"/api/v1/sessions/{self.session_id}")
+            response = self.client._request("DELETE", f"/api/v1/sessions/{quote(str(self.session_id), safe='')}")
             return response.get("success", False)
         except Exception as e:
             raise SessionError(f"Error closing session: {str(e)}", cause=e)
@@ -137,7 +138,7 @@ class Session:
             SessionError: If there's an error closing the session.
         """
         try:
-            response = await self.client._request("DELETE", f"/api/v1/sessions/{self.session_id}")
+            response = await self.client._request("DELETE", f"/api/v1/sessions/{quote(str(self.session_id), safe='')}")
             return response.get("success", False)
         except Exception as e:
             raise SessionError(f"Error closing session: {str(e)}", cause=e)
