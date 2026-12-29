@@ -3,194 +3,117 @@
 
 # AgentRT Python SDK Task
 # Version: 0.1.21
-# Last updated: 2026-04-04
+# Last updated: 2026-12-29
 
 """
 Task class implementation for the AgentRT Python SDK.
+
+通过 Gateway JSON-RPC 真实契约操作任务：
+sched.schedule_task / sched.get_task / sched.cancel。
 """
 
-from urllib.parse import quote
-import time
-from typing import Optional
+from typing import Any, Dict, Optional
 
 from .types import TaskStatus, TaskResult
 from .exceptions import TaskError, AgentOSTimeoutError
 
+_STATUS_MAP = {
+    "pending": TaskStatus.PENDING,
+    "running": TaskStatus.RUNNING,
+    "completed": TaskStatus.COMPLETED,
+    "failed": TaskStatus.FAILED,
+    "canceled": TaskStatus.CANCELLED,
+    "cancelled": TaskStatus.CANCELLED,
+}
+
+
+def _parse_status(data: Any) -> TaskStatus:
+    status_str = data.get("status") if isinstance(data, dict) else None
+    if not status_str:
+        raise TaskError("Invalid response from server: missing status")
+    status = _STATUS_MAP.get(str(status_str).lower())
+    if status is None:
+        raise TaskError(f"Invalid task status: {status_str}")
+    return status
+
+
+def _parse_result(task_id: str, status: TaskStatus, data: Dict[str, Any]) -> TaskResult:
+    return TaskResult(
+        id=task_id,
+        status=status,
+        output=data.get("output", data.get("result", "")),
+        error=data.get("error", ""),
+    )
+
+
 class Task:
-    """Task class for managing AgentRT tasks.
-    
-    This class provides methods to query, wait for, and cancel tasks.
-    """
-    
+    """Task class for managing AgentRT tasks."""
+
     def __init__(self, client, task_id: str):
-        """
-        Initialize a Task object.
-        
-        Args:
-            client: The AgentRT client instance.
-            task_id: The task ID.
-        """
         self.client = client
         self.task_id = task_id
-    
+
     def query(self) -> TaskStatus:
-        """
-        Query the task status.
-        
-        Returns:
-            The current task status.
-        
-        Raises:
-            TaskError: If there's an error querying the task status.
-        """
+        """Query the task status（sched.get_task）。"""
         try:
-            response = self.client._request("GET", f"/api/v1/tasks/{quote(str(self.task_id), safe='')}")
-            status_str = response.get("status")
-            if not status_str:
-                raise TaskError("Invalid response from server: missing status")
-            
-            # Map string status to TaskStatus enum
-            status_mapping = {
-                "pending": TaskStatus.PENDING,
-                "running": TaskStatus.RUNNING,
-                "completed": TaskStatus.COMPLETED,
-                "failed": TaskStatus.FAILED,
-                "cancelled": TaskStatus.CANCELLED,
-            }
-            
-            status_lower = status_str.lower()
-            if status_lower not in status_mapping:
-                raise TaskError(f"Invalid task status: {status_str}")
-            
-            return status_mapping[status_lower]
+            data = self.client.rpc("sched.get_task", {"task_id": self.task_id})
+            return _parse_status(data)
         except Exception as e:
             raise TaskError(f"Error querying task status: {str(e)}")
-    
+
     async def query_async(self) -> TaskStatus:
-        """
-        Query the task status asynchronously.
-        
-        Returns:
-            The current task status.
-        
-        Raises:
-            TaskError: If there's an error querying the task status.
-        """
+        """Query the task status asynchronously（sched.get_task）。"""
         try:
-            response = await self.client._request("GET", f"/api/v1/tasks/{quote(str(self.task_id), safe='')}")
-            status_str = response.get("status")
-            if not status_str:
-                raise TaskError("Invalid response from server: missing status")
-            
-            status_mapping = {
-                "pending": TaskStatus.PENDING,
-                "running": TaskStatus.RUNNING,
-                "completed": TaskStatus.COMPLETED,
-                "failed": TaskStatus.FAILED,
-                "cancelled": TaskStatus.CANCELLED,
-            }
-            
-            status_lower = status_str.lower()
-            if status_lower not in status_mapping:
-                raise TaskError(f"Invalid task status: {status_str}")
-            
-            return status_mapping[status_lower]
+            data = await self.client.rpc("sched.get_task", {"task_id": self.task_id})
+            return _parse_status(data)
         except Exception as e:
             raise TaskError(f"Error querying task status: {str(e)}")
-    
+
     def wait(self, timeout: Optional[int] = None) -> TaskResult:
-        """
-        Wait for the task to complete.
-        
-        Args:
-            timeout: The maximum time to wait in seconds.
-        
-        Returns:
-            The task result.
-        
-        Raises:
-            TimeoutError: If the task doesn't complete within the timeout.
-            TaskError: If there's an error waiting for the task.
-        """
+        """Wait for the task to complete."""
         import time as time_module
+
         start_time = time_module.time()
         while True:
             status = self.query()
             if status in (TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.CANCELLED):
-                response = self.client._request("GET", f"/api/v1/tasks/{quote(str(self.task_id), safe='')}")
-                return TaskResult(
-                    id=self.task_id,
-                    status=status,
-                    output=response.get("result", ""),
-                    error=response.get("error", "")
-                )
-            
+                data = self.client.rpc("sched.get_task", {"task_id": self.task_id})
+                return _parse_result(self.task_id, status, data or {})
+
             if timeout and time_module.time() - start_time > timeout:
                 raise AgentOSTimeoutError(operation=f"task wait (timeout={timeout}s)")
-            
-            time_module.sleep(0.5)  # Wait for 500ms before querying again
-    
+
+            time_module.sleep(0.5)
+
     async def wait_async(self, timeout: Optional[int] = None) -> TaskResult:
-        """
-        Wait for the task to complete asynchronously.
-        
-        Args:
-            timeout: The maximum time to wait in seconds.
-        
-        Returns:
-            The task result.
-        
-        Raises:
-            TimeoutError: If the task doesn't complete within the timeout.
-            TaskError: If there's an error waiting for the task.
-        """
+        """Wait for the task to complete asynchronously."""
         import asyncio
         import time as time_module
+
         start_time = time_module.time()
         while True:
             status = await self.query_async()
             if status in (TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.CANCELLED):
-                response = await self.client._request("GET", f"/api/v1/tasks/{quote(str(self.task_id), safe='')}")
-                return TaskResult(
-                    id=self.task_id,
-                    status=status,
-                    output=response.get("result", ""),
-                    error=response.get("error", "")
-                )
-            
+                data = await self.client.rpc("sched.get_task", {"task_id": self.task_id})
+                return _parse_result(self.task_id, status, data or {})
+
             if timeout and time_module.time() - start_time > timeout:
                 raise AgentOSTimeoutError(operation=f"task wait (timeout={timeout}s)")
-            
-            await asyncio.sleep(0.5)  # Wait for 500ms before querying again
-    
+
+            await asyncio.sleep(0.5)
+
     def cancel(self) -> bool:
-        """
-        Cancel the task.
-        
-        Returns:
-            True if the task was cancelled successfully.
-        
-        Raises:
-            TaskError: If there's an error cancelling the task.
-        """
+        """Cancel the task（sched.cancel）。"""
         try:
-            response = self.client._request("POST", f"/api/v1/tasks/{quote(str(self.task_id), safe='')}/cancel")
-            return response.get("success", False)
+            self.client.rpc("sched.cancel", {"task_id": self.task_id})
+            return True
         except Exception as e:
             raise TaskError(f"Error cancelling task: {str(e)}")
-    
+
     async def cancel_async(self) -> bool:
-        """
-        Cancel the task asynchronously.
-        
-        Returns:
-            True if the task was cancelled successfully.
-        
-        Raises:
-            TaskError: If there's an error cancelling the task.
-        """
+        """Cancel the task asynchronously（sched.cancel）。"""
         try:
-            response = await self.client._request("POST", f"/api/v1/tasks/{quote(str(self.task_id), safe='')}/cancel")
-            return response.get("success", False)
+            await self.client.rpc("sched.cancel", {"task_id": self.task_id})
+            return True
         except Exception as e:
             raise TaskError(f"Error cancelling task: {str(e)}")

@@ -47,6 +47,7 @@ class MockClient(APIClient):
         self._post_handler: Optional[Callable[[str, Any, Optional[RequestOptions]], APIResponse]] = None
         self._put_handler: Optional[Callable[[str, Any, Optional[RequestOptions]], APIResponse]] = None
         self._delete_handler: Optional[Callable[[str, Optional[RequestOptions]], APIResponse]] = None
+        self._rpc_handler: Optional[Callable[[str, Dict[str, Any], Optional[RequestOptions]], Any]] = None
 
         # Storage for tracking calls
         self.calls: Dict[str, list] = {
@@ -54,6 +55,7 @@ class MockClient(APIClient):
             "post": [],
             "put": [],
             "delete": [],
+            "rpc": [],
         }
 
     def get(self, path: str, opts: Optional[RequestOptions] = None) -> APIResponse:
@@ -134,6 +136,15 @@ class MockClient(APIClient):
             return self._delete_handler(path, opts)
         raise NotImplementedError("Mock DELETE handler not configured")
 
+    def rpc(self, method: str, params: Optional[Dict[str, Any]] = None,
+            opts: Optional[RequestOptions] = None) -> Any:
+        """Mock implementation of JSON-RPC call."""
+        payload = params if params is not None else {}
+        self.calls["rpc"].append({"method": method, "params": payload, "opts": opts})
+        if self._rpc_handler is not None:
+            return self._rpc_handler(method, payload, opts)
+        raise ValueError("Mock RPC handler not configured — set mock.rpc_handler before calling mock.rpc()")
+
     def reset(self) -> None:
         """
         Reset all call tracking and handlers.
@@ -145,11 +156,13 @@ class MockClient(APIClient):
             "post": [],
             "put": [],
             "delete": [],
+            "rpc": [],
         }
         self._get_handler = None
         self._post_handler = None
         self._put_handler = None
         self._delete_handler = None
+        self._rpc_handler = None
 
     @property
     def get_handler(self) -> Optional[Callable[[str, Optional[RequestOptions]], APIResponse]]:
@@ -180,6 +193,16 @@ class MockClient(APIClient):
     def put_handler(self, handler: Callable[[str, Any, Optional[RequestOptions]], APIResponse]) -> None:
         """Set the PUT handler."""
         self._put_handler = handler
+
+    @property
+    def rpc_handler(self) -> Optional[Callable[[str, Dict[str, Any], Optional[RequestOptions]], Any]]:
+        """Get the configured RPC handler."""
+        return self._rpc_handler
+
+    @rpc_handler.setter
+    def rpc_handler(self, handler: Callable[[str, Dict[str, Any], Optional[RequestOptions]], Any]) -> None:
+        """Set the RPC handler."""
+        self._rpc_handler = handler
 
     @property
     def delete_handler(self) -> Optional[Callable[[str, Optional[RequestOptions]], APIResponse]]:

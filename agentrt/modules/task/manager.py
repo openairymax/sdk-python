@@ -3,100 +3,73 @@
 
 # AgentRT Python SDK - Task Manager Implementation
 # Version: 0.1.21
-# Last updated: 2026-03-24
+# Last updated: 2026-12-29
 
 """
 Task manager implementation for managing task lifecycle.
 
-Provides comprehensive task management including submission, query,
-wait, cancel, and batch operations.
+Gateway / sched_d 的真实契约是 POST / 的 JSON-RPC：
+sched.schedule_task / sched.get_task / sched.cancel / sched.get_stats。
+服务端不存在 REST /api/v1/tasks 资源路由，list/delete 显式拒绝。
 
 Corresponds to Go SDK: modules/task/manager.go
 """
 
-from urllib.parse import quote
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
-from ...client.client import APIClient, RequestOptions
-from ...exceptions import AgentOSError, CODE_MISSING_PARAMETER, CODE_INVALID_RESPONSE, CODE_TASK_TIMEOUT, CODE_TASK_FAILED
+from ...client.client import APIClient
+from ...exceptions import (
+    AgentOSError,
+    CODE_MISSING_PARAMETER,
+    CODE_INVALID_PARAMETER,
+    CODE_INVALID_RESPONSE,
+    CODE_TASK_TIMEOUT,
+    CODE_TASK_FAILED,
+    CODE_NOT_SUPPORTED,
+)
 from ...types import Task, TaskResult, TaskStatus, ListOptions
 from ...utils import (
-    get_string, get_int, get_dict, get_list,
-    extract_data_map, build_url, parse_time_from_map,
-    validate_and_extract_data, validate_required_string, validate_non_empty_list,
+    get_string, get_int, get_dict,
+    validate_required_string, validate_non_empty_list,
 )
 
 
-@dataclass
-class MemoryWriteItem:
-    """
-    批量写入时的单条记忆项。
+def _norm_status(raw: Any) -> TaskStatus:
+    value = str(raw or "").lower()
+    if value == "pending":
+        return TaskStatus.PENDING
+    if value == "running":
+        return TaskStatus.RUNNING
+    if value == "completed":
+        return TaskStatus.COMPLETED
+    if value in ("canceled", "cancelled"):
+        return TaskStatus.CANCELLED
+    return TaskStatus.FAILED
 
-    用于 BatchWrite 操作。
-    """
-    content: str
-    layer: str
-    metadata: Optional[Dict[str, Any]] = None
+
+def _ms_to_dt(raw: Any) -> Optional[datetime]:
+    if isinstance(raw, (int, float)) and raw > 0:
+        return datetime.fromtimestamp(raw / 1000.0)
+    return None
 
 
 class TaskManager:
     """
     任务管理器，管理任务完整生命周期。
 
-    提供任务的提交、查询、等待、取消、列表等生命周期管理功能。
-
     对应 Go SDK: modules/task/manager.go TaskManager
-
-    Example:
-        >>> from agentrt.client import Client
-        >>> from agentrt.modules import TaskManager
-        >>> client = Client()
-        >>> task_mgr = TaskManager(client)
-        >>> task = task_mgr.submit("analyze data")
-        >>> result = task_mgr.wait(task.id, timeout=30)
     """
 
     def __init__(self, api: APIClient, config: Optional[Dict[str, Any]] = None):
-        """
-        初始化任务管理器。
-
-        Args:
-            api: APIClient 实例，用于 HTTP 通信
-            config: 可选配置参数
-        """
         self._api = api
         self._config = config or {}
 
     def submit(self, description: str) -> Task:
-        """
-        提交新的执行任务。
-
-        Args:
-            description: 任务描述
-
-        Returns:
-            Task: 创建的任务对象
-
-        Raises:
-            AgentOSError: 参数无效或请求失败
-
-        Example:
-            >>> task = manager.submit("analyze this dataset")
-            >>> print(task.id)
-            'task_123'
-        """
-        validate_required_string(description, "任务描述")
-
-        body = {"description": description}
-        resp = self._api.post("/api/v1/tasks", body)
-
-        data = validate_and_extract_data(resp, "任务创建响应格式异常", CODE_INVALID_RESPONSE)
-
-        return self._parse_task_from_map(data, description)
+        """提交新的执行任务。"""
+        return self.submit_with_options(description, 0)
 
     def submit_with_options(
         self,
@@ -104,112 +77,43 @@ class TaskManager:
         priority: int = 0,
         metadata: Optional[Dict[str, Any]] = None
     ) -> Task:
-        """
-        使用扩展选项提交任务。
-
-        Args:
-            description: 任务描述
-            priority: 任务优先级
-            metadata: 任务元数据
-
-        Returns:
-            Task: 创建的任务对象
-
-        Raises:
-            AgentOSError: 参数无效或请求失败
-
-        Example:
-            >>> task = manager.submit_with_options(
-            ...     "process data",
-            ...     priority=10,
-            ...     metadata={"source": "api"}
-            ... )
-        """
+        """使用扩展选项提交任务（sched.schedule_task）。"""
         validate_required_string(description, "任务描述")
+        task_payload = {"task_description": description, "priority": priority}
+        data = self._api.rpc("sched.schedule_task", {"task": task_payload})
+        if not isinstance(data, dict) or not get_string(data, "task_id"):
+            raise AgentOSError("任务创建响应格式异常", error_code=CODE_INVALID_RESPONSE)
 
-        body = {"description": description, "priority": priority}
-        if metadata:
-            body["metadata"] = metadata
-
-        resp = self._api.post("/api/v1/tasks", body)
-
-        data = validate_and_extract_data(resp, "任务创建响应格式异常", CODE_INVALID_RESPONSE)
-
-        return self._parse_task_from_map(data, description, priority, metadata)
+        now = datetime.now()
+        return Task(
+            id=get_string(data, "task_id"),
+            description=description,
+            status=TaskStatus.PENDING,
+            priority=priority,
+            metadata=metadata or {},
+            created_at=now,
+            updated_at=now,
+        )
 
     def get(self, task_id: str) -> Task:
-        """
-        获取指定任务的详细信息。
-
-        Args:
-            task_id: 任务 ID
-
-        Returns:
-            Task: 任务对象
-
-        Raises:
-            AgentOSError: 参数无效或请求失败
-
-        Example:
-            >>> task = manager.get("task_123")
-            >>> print(task.status)
-            <TaskStatus.RUNNING: 'running'>
-        """
+        """获取指定任务的详细信息（sched.get_task）。"""
         validate_required_string(task_id, "任务ID")
-
-        resp = self._api.get(f"/api/v1/tasks/{quote(str(task_id), safe='')}")
-
-        data = validate_and_extract_data(resp, "任务详情响应格式异常", CODE_INVALID_RESPONSE)
-
-        return self._parse_task_from_map(data)
+        data = self._api.rpc("sched.get_task", {"task_id": task_id})
+        if not isinstance(data, dict):
+            raise AgentOSError("任务详情响应格式异常", error_code=CODE_INVALID_RESPONSE)
+        return self._parse_task(data, task_id)
 
     def query(self, task_id: str) -> TaskStatus:
-        """
-        查询任务的当前状态。
-
-        Args:
-            task_id: 任务 ID
-
-        Returns:
-            TaskStatus: 任务状态
-
-        Raises:
-            AgentOSError: 参数无效或请求失败
-
-        Example:
-            >>> status = manager.query("task_123")
-            >>> print(status)
-            <TaskStatus.RUNNING: 'running'>
-        """
-        task = self.get(task_id)
-        return task.status
+        """查询任务的当前状态。"""
+        return self.get(task_id).status
 
     def wait(self, task_id: str, timeout: float = 0) -> TaskResult:
-        """
-        阻塞等待任务到达终态。
-
-        Args:
-            task_id: 任务 ID
-            timeout: 超时时间（秒），0 表示无限等待
-
-        Returns:
-            TaskResult: 任务结果
-
-        Raises:
-            AgentOSError: 超时或请求失败
-
-        Example:
-            >>> result = manager.wait("task_123", timeout=30)
-            >>> print(result.status)
-            <TaskStatus.COMPLETED: 'completed'>
-        """
+        """阻塞等待任务到达终态。"""
         start = time.time()
 
         while True:
-            status = self.query(task_id)
-
-            if status.is_terminal():
-                task = self.get(task_id)
+            task = self.get(task_id)
+            if task.status.is_terminal():
                 return TaskResult(
                     id=task.id,
                     status=task.status,
@@ -222,162 +126,61 @@ class TaskManager:
 
             if timeout > 0 and (time.time() - start) > timeout:
                 raise AgentOSError(
-                    f"任务 {quote(str(task_id), safe='')} 超时",
+                    f"任务 {task_id} 超时",
                     error_code=CODE_TASK_TIMEOUT
                 )
-
             time.sleep(0.5)
 
     def cancel(self, task_id: str) -> None:
-        """
-        取消正在执行的任务。
-
-        Args:
-            task_id: 任务 ID
-
-        Raises:
-            AgentOSError: 参数无效或请求失败
-
-        Example:
-            >>> manager.cancel("task_123")
-        """
+        """取消正在执行的任务（sched.cancel）。"""
         validate_required_string(task_id, "任务ID")
-
-        self._api.post(f"/api/v1/tasks/{quote(str(task_id), safe='')}/cancel", None)
+        self._api.rpc("sched.cancel", {"task_id": task_id})
 
     def list(self, opts: Optional[ListOptions] = None) -> List[Task]:
-        """
-        列出任务，支持分页和过滤。
-
-        Args:
-            opts: 列表查询选项
-
-        Returns:
-            List[Task]: 任务列表
-
-        Example:
-            >>> from agentrt.types import ListOptions, PaginationOptions
-            >>> opts = ListOptions(pagination=PaginationOptions(page=1, page_size=10))
-            >>> tasks = manager.list(opts)
-        """
-        path = "/api/v1/tasks"
-        if opts:
-            path = build_url(path, opts.to_query_params())
-
-        resp = self._api.get(path)
-        return self._parse_task_list(resp)
+        """列出任务：sched_d 不提供列表 RPC，显式拒绝而非伪造空列表。"""
+        raise AgentOSError(
+            "sched_d 不提供任务列表接口，请使用 get(task_id) 按 ID 查询",
+            error_code=CODE_NOT_SUPPORTED,
+        )
 
     def delete(self, task_id: str) -> None:
-        """
-        删除指定任务。
-
-        Args:
-            task_id: 任务 ID
-
-        Raises:
-            AgentOSError: 参数无效或请求失败
-
-        Example:
-            >>> manager.delete("task_123")
-        """
-        validate_required_string(task_id, "任务ID")
-
-        self._api.delete(f"/api/v1/tasks/{quote(str(task_id), safe='')}")
+        """删除任务：sched_d 只有 cancel 语义，显式拒绝。"""
+        raise AgentOSError(
+            "sched_d 不提供任务删除接口，请使用 cancel",
+            error_code=CODE_NOT_SUPPORTED,
+        )
 
     def get_result(self, task_id: str) -> TaskResult:
-        """
-        获取已完成任务的结果。
-
-        Args:
-            task_id: 任务 ID
-
-        Returns:
-            TaskResult: 任务结果
-
-        Raises:
-            AgentOSError: 任务尚未完成或请求失败
-
-        Example:
-            >>> result = manager.get_result("task_123")
-            >>> print(result.output)
-            'Analysis complete'
-        """
+        """获取已完成任务的结果。"""
         task = self.get(task_id)
         if not task.status.is_terminal():
-            raise AgentOSError("任务尚未完成", error_code=CODE_MISSING_PARAMETER)
-
+            raise AgentOSError("任务尚未完成", error_code=CODE_INVALID_PARAMETER)
         return TaskResult(
             id=task.id,
             status=task.status,
             output=task.output,
             error=task.error,
+            start_time=task.created_at,
+            end_time=task.updated_at,
         )
 
     def batch_submit(self, descriptions: List[str]) -> List[Task]:
-        """
-        批量提交多个任务。
-
-        Args:
-            descriptions: 任务描述列表
-
-        Returns:
-            List[Task]: 创建的任务列表
-
-        Raises:
-            AgentOSError: 请求失败
-
-        Example:
-            >>> tasks = manager.batch_submit(["task1", "task2", "task3"])
-            >>> print(len(tasks))
-            3
-        """
-        tasks = []
-        for desc in descriptions:
-            task = self.submit(desc)
-            tasks.append(task)
-        return tasks
+        """批量提交多个任务。"""
+        return [self.submit(desc) for desc in descriptions]
 
     def count(self) -> int:
-        """
-        获取任务总数。
-
-        Returns:
-            int: 任务总数
-
-        Example:
-            >>> total = manager.count()
-            >>> print(total)
-            42
-        """
-        resp = self._api.get("/api/v1/tasks/count")
-        data = extract_data_map(resp)
-        if not data:
+        """获取任务总数（sched.get_stats.total_tasks）。"""
+        data = self._api.rpc("sched.get_stats", {})
+        if not isinstance(data, dict):
             return 0
-        return get_int(data, "count")
+        return get_int(data, "total_tasks")
 
     def wait_for_any(
         self,
         task_ids: List[str],
         timeout: float = 0
     ) -> TaskResult:
-        """
-        并发等待任一任务完成，返回最先到达终态的结果。
-
-        Args:
-            task_ids: 任务 ID 列表
-            timeout: 超时时间（秒）
-
-        Returns:
-            TaskResult: 最先完成的任务结果
-
-        Raises:
-            AgentOSError: 参数无效、超时或所有任务失败
-
-        Example:
-            >>> result = manager.wait_for_any(["task1", "task2"], timeout=30)
-            >>> print(result.id)
-            'task1'
-        """
+        """并发等待任一任务完成。"""
         validate_non_empty_list(task_ids, "任务ID列表")
 
         with ThreadPoolExecutor(max_workers=len(task_ids)) as executor:
@@ -385,11 +188,9 @@ class TaskManager:
                 executor.submit(self.wait, task_id, timeout): task_id
                 for task_id in task_ids
             }
-
             for future in as_completed(futures):
                 try:
-                    result = future.result()
-                    return result
+                    return future.result()
                 except AgentOSError:
                     continue
 
@@ -400,28 +201,11 @@ class TaskManager:
         task_ids: List[str],
         timeout: float = 0
     ) -> List[TaskResult]:
-        """
-        并发等待多个任务全部完成。
-
-        Args:
-            task_ids: 任务 ID 列表
-            timeout: 超时时间（秒）
-
-        Returns:
-            List[TaskResult]: 所有任务结果列表
-
-        Raises:
-            AgentOSError: 超时，或任一任务失败（聚合全部失败原因后抛出）
-
-        Example:
-            >>> results = manager.wait_for_all(["task1", "task2"], timeout=60)
-            >>> print(len(results))
-            2
-        """
+        """并发等待多个任务全部完成。"""
         if not task_ids:
             return []
 
-        results = [None] * len(task_ids)
+        results: List[Optional[TaskResult]] = [None] * len(task_ids)
         errors: List[Tuple[int, Exception]] = []
 
         with ThreadPoolExecutor(max_workers=len(task_ids)) as executor:
@@ -429,16 +213,14 @@ class TaskManager:
                 executor.submit(self.wait, task_id, timeout): idx
                 for idx, task_id in enumerate(task_ids)
             }
-
             for future in as_completed(future_to_idx):
                 idx = future_to_idx[future]
                 try:
                     results[idx] = future.result()
-                except Exception as exc:  # noqa: BLE001 - 聚合后统一重抛
+                except Exception as exc:
                     errors.append((idx, exc))
 
         if errors:
-            # 不得静默吞错：把每个失败任务的原因聚合到同一条错误中。
             first_idx, first_exc = errors[0]
             others = "; ".join(
                 f"{task_ids[i]}: {type(exc).__name__}: {exc}"
@@ -454,55 +236,17 @@ class TaskManager:
 
         return [r for r in results if r is not None]
 
-    def _parse_task_from_map(
-        self,
-        data: Dict[str, Any],
-        description: str = "",
-        priority: int = 0,
-        metadata: Optional[Dict[str, Any]] = None
-    ) -> Task:
-        """
-        从字典解析 Task 结构。
-
-        Args:
-            data: 数据字典
-            description: 任务描述（默认值）
-            priority: 优先级（默认值）
-            metadata: 元数据（默认值）
-
-        Returns:
-            Task: 解析的任务对象
-        """
+    def _parse_task(self, data: Dict[str, Any], fallback_id: str = "") -> Task:
+        created = _ms_to_dt(data.get("created_at_ms")) or datetime.now()
+        finished = _ms_to_dt(data.get("finished_at_ms")) or created
         return Task(
-            id=get_string(data, "task_id"),
-            description=get_string(data, "description") or description,
-            status=TaskStatus(get_string(data, "status") or "pending"),
-            priority=get_int(data, "priority") or priority,
+            id=get_string(data, "task_id") or fallback_id,
+            description=get_string(data, "description"),
+            status=_norm_status(data.get("status")),
+            priority=get_int(data, "priority"),
             output=get_string(data, "output"),
             error=get_string(data, "error"),
-            metadata=get_dict(data, "metadata") or metadata or {},
-            created_at=parse_time_from_map(data, "created_at"),
-            updated_at=parse_time_from_map(data, "updated_at"),
+            metadata=get_dict(data, "metadata") or {},
+            created_at=created,
+            updated_at=finished,
         )
-
-    def _parse_task_list(self, resp: Any) -> List[Task]:
-        """
-        从 APIResponse 解析 Task 列表。
-
-        Args:
-            resp: API 响应
-
-        Returns:
-            List[Task]: 任务列表
-        """
-        data = extract_data_map(resp)
-        if not data:
-            return []
-
-        items = get_list(data, "items")
-        tasks = []
-        for item in items:
-            if isinstance(item, dict):
-                tasks.append(self._parse_task_from_map(item))
-
-        return tasks

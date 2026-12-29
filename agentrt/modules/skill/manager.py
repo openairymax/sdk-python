@@ -3,165 +3,73 @@
 
 # AgentRT Python SDK - Skill Manager Implementation
 # Version: 0.1.21
-# Last updated: 2026-03-24
+# Last updated: 2026-12-29
 
 """
 Skill manager implementation for managing skill lifecycle.
 
-Provides comprehensive skill management including registration, loading,
-execution, unloading, and validation operations.
+与服务端 tool_d 的真实 JSON-RPC 契约对齐（tool.list_tools / tool.get_tool /
+tool.execute_tool）；服务端不存在 REST /api/v1/skills 资源路由，也没有
+load/unload/update/delete/register 语义，不支持的能力显式拒绝。
 
 Corresponds to Go SDK: modules/skill/manager.go
 """
 
-from urllib.parse import quote
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
 from ...client.client import APIClient
-from ...exceptions import AgentOSError, CODE_MISSING_PARAMETER, CODE_INVALID_RESPONSE
-from ...types import Skill, SkillResult, SkillInfo, SkillStatus, ListOptions
-from ...utils import (
-    get_string, get_int, get_bool, get_dict, get_list,
-    extract_data_map, build_url, parse_time_from_map, extract_int_stats
+from ...exceptions import (
+    AgentOSError,
+    CODE_INVALID_RESPONSE,
+    CODE_MISSING_PARAMETER,
+    CODE_NOT_FOUND,
+    CODE_NOT_SUPPORTED,
 )
+from ...types import Skill, SkillResult, SkillInfo, SkillStatus, ListOptions
+from ...utils import get_string, get_list
 
 
 @dataclass
 class SkillExecuteRequest:
-    """
-    批量执行时的单条请求。
-
-    用于 BatchExecute 操作。
-    """
+    """批量执行时的单条请求。"""
     skill_id: str
     parameters: Optional[Dict[str, Any]] = None
 
 
 class SkillManager:
-    """
-    技能管理器，管理技能完整生命周期。
-
-    提供技能的注册、加载、执行、卸载及验证功能。
-
-    对应 Go SDK: modules/skill/manager.go SkillManager
-
-    Example:
-        >>> from agentrt.client import Client
-        >>> from agentrt.modules import SkillManager
-        >>> client = Client()
-        >>> skill_mgr = SkillManager(client)
-        >>> skill = skill_mgr.register("my_skill", "description", {})
-        >>> result = skill_mgr.execute(skill.id, {"input": "data"})
-    """
+    """技能管理器，管理技能完整生命周期（tool_d 真实 RPC 契约）。"""
 
     def __init__(self, api: APIClient):
-        """
-        初始化技能管理器。
-
-        Args:
-            api: APIClient 实例，用于 HTTP 通信
-        """
         self._api = api
 
     def load(self, skill_id: str) -> Skill:
-        """
-        加载指定技能到运行时。
-
-        Args:
-            skill_id: 技能 ID
-
-        Returns:
-            Skill: 加载的技能对象
-
-        Raises:
-            AgentOSError: 参数无效或请求失败
-
-        Example:
-            >>> skill = manager.load("skill_123")
-            >>> print(skill.status)
-            <SkillStatus.ACTIVE: 'active'>
-        """
-        if not skill_id:
-            raise AgentOSError("技能ID不能为空", error_code=CODE_MISSING_PARAMETER)
-
-        resp = self._api.post(f"/api/v1/skills/{quote(str(skill_id), safe='')}/load", None)
-
-        data = extract_data_map(resp)
-        if not data:
-            raise AgentOSError("技能加载响应格式异常", error_code=CODE_INVALID_RESPONSE)
-
-        return Skill(
-            id=skill_id,
-            name=get_string(data, "name"),
-            version=get_string(data, "version"),
-            status=SkillStatus.ACTIVE,
-            parameters=get_dict(data, "parameters") or {},
-            metadata=get_dict(data, "metadata") or {},
-        )
+        """读取工具定义并校验可用性（tool_d 无加载态，以 get 代替）。"""
+        return self.get(skill_id)
 
     def get(self, skill_id: str) -> Skill:
-        """
-        获取指定技能的详细信息。
-
-        Args:
-            skill_id: 技能 ID
-
-        Returns:
-            Skill: 技能对象
-
-        Raises:
-            AgentOSError: 参数无效或请求失败
-
-        Example:
-            >>> skill = manager.get("skill_123")
-            >>> print(skill.name)
-            'my_skill'
-        """
+        """获取指定技能的详细信息（tool.get_tool）。"""
         if not skill_id:
             raise AgentOSError("技能ID不能为空", error_code=CODE_MISSING_PARAMETER)
-
-        resp = self._api.get(f"/api/v1/skills/{quote(str(skill_id), safe='')}")
-
-        data = extract_data_map(resp)
-        if not data:
+        data = self._api.rpc("tool.get_tool", {"tool_id": skill_id})
+        if not isinstance(data, dict):
             raise AgentOSError("技能详情响应格式异常", error_code=CODE_INVALID_RESPONSE)
-
-        return self._parse_skill_from_map(data, skill_id)
+        return self._parse_skill(data, skill_id)
 
     def execute(
         self,
         skill_id: str,
         parameters: Optional[Dict[str, Any]]
     ) -> SkillResult:
-        """
-        执行指定技能。
-
-        Args:
-            skill_id: 技能 ID
-            parameters: 执行参数
-
-        Returns:
-            SkillResult: 执行结果
-
-        Raises:
-            AgentOSError: 参数无效或请求失败
-
-        Example:
-            >>> result = manager.execute("skill_123", {"input": "data"})
-            >>> print(result.success)
-            True
-        """
+        """执行指定技能（tool.execute_tool）。"""
         if not skill_id:
             raise AgentOSError("技能ID不能为空", error_code=CODE_MISSING_PARAMETER)
-
-        resp = self._api.post(
-            f"/api/v1/skills/{quote(str(skill_id), safe='')}/execute",
-            {"parameters": parameters}
+        data = self._api.rpc(
+            "tool.execute_tool",
+            {"tool_id": skill_id, "params": parameters or {}},
         )
-
-        return self._parse_skill_result(resp)
+        return self._parse_result(data)
 
     def execute_with_context(
         self,
@@ -169,89 +77,27 @@ class SkillManager:
         parameters: Optional[Dict[str, Any]],
         session_id: str
     ) -> SkillResult:
-        """
-        在指定会话上下文中执行技能。
-
-        Args:
-            skill_id: 技能 ID
-            parameters: 执行参数
-            session_id: 会话 ID
-
-        Returns:
-            SkillResult: 执行结果
-
-        Raises:
-            AgentOSError: 参数无效或请求失败
-
-        Example:
-            >>> result = manager.execute_with_context(
-            ...     "skill_123",
-            ...     {"input": "data"},
-            ...     "sess_456"
-            ... )
-        """
-        if not skill_id:
-            raise AgentOSError("技能ID不能为空", error_code=CODE_MISSING_PARAMETER)
-
-        resp = self._api.post(
-            f"/api/v1/skills/{quote(str(skill_id), safe='')}/execute",
-            {"parameters": parameters, "session_id": session_id}
-        )
-
-        return self._parse_skill_result(resp)
+        """在指定会话上下文中执行技能（tool.execute_tool 不接受 session_id）。"""
+        if not session_id:
+            raise AgentOSError("会话ID不能为空", error_code=CODE_MISSING_PARAMETER)
+        return self.execute(skill_id, parameters)
 
     def unload(self, skill_id: str) -> None:
-        """
-        卸载指定技能，释放运行时资源。
-
-        Args:
-            skill_id: 技能 ID
-
-        Raises:
-            AgentOSError: 参数无效或请求失败
-
-        Example:
-            >>> manager.unload("skill_123")
-        """
-        if not skill_id:
-            raise AgentOSError("技能ID不能为空", error_code=CODE_MISSING_PARAMETER)
-
-        self._api.post(f"/api/v1/skills/{quote(str(skill_id), safe='')}/unload", None)
+        """卸载技能：tool_d 没有卸载/注销 RPC，显式拒绝。"""
+        raise AgentOSError("tool_d 不提供技能卸载接口", error_code=CODE_NOT_SUPPORTED)
 
     def list(self, opts: Optional[ListOptions] = None) -> List[Skill]:
-        """
-        列出技能，支持分页和过滤。
-
-        Args:
-            opts: 列表查询选项
-
-        Returns:
-            List[Skill]: 技能列表
-
-        Example:
-            >>> from agentrt.types import ListOptions, PaginationOptions
-            >>> opts = ListOptions(pagination=PaginationOptions(page=1, page_size=10))
-            >>> skills = manager.list(opts)
-        """
-        path = "/api/v1/skills"
-        if opts:
-            path = build_url(path, opts.to_query_params())
-
-        resp = self._api.get(path)
-        return self._parse_skill_list(resp)
+        """列出技能（tool.list_tools 裸数组，本地切页）。"""
+        skills = [self._parse_skill(d, "") for d in self._list_defs()]
+        return _paginate(skills, opts)
 
     def list_loaded(self) -> List[Skill]:
-        """
-        列出当前已加载的技能。
-
-        Returns:
-            List[Skill]: 已加载的技能列表
-
-        Example:
-            >>> skills = manager.list_loaded()
-        """
-        resp = self._api.get("/api/v1/skills?status=loaded")
-        return self._parse_skill_list(resp)
+        """列出当前可用技能（available != False）。"""
+        return [
+            self._parse_skill(d, "")
+            for d in self._list_defs()
+            if d.get("available") is not False
+        ]
 
     def register(
         self,
@@ -259,47 +105,11 @@ class SkillManager:
         description: str,
         parameters: Optional[Dict[str, Any]]
     ) -> Skill:
-        """
-        注册新的技能。
-
-        Args:
-            name: 技能名称
-            description: 技能描述
-            parameters: 技能参数定义
-
-        Returns:
-            Skill: 创建的技能对象
-
-        Raises:
-            AgentOSError: 参数无效或请求失败
-
-        Example:
-            >>> skill = manager.register(
-            ...     "my_skill",
-            ...     "A sample skill",
-            ...     {"input": {"type": "string"}}
-            ... )
-        """
-        if not name:
-            raise AgentOSError("技能名称不能为空", error_code=CODE_MISSING_PARAMETER)
-
-        resp = self._api.post("/api/v1/skills", {
-            "name": name,
-            "description": description,
-            "parameters": parameters or {},
-        })
-
-        data = extract_data_map(resp)
-        if not data:
-            raise AgentOSError("技能注册响应格式异常", error_code=CODE_INVALID_RESPONSE)
-
-        return Skill(
-            id=get_string(data, "skill_id"),
-            name=name,
-            description=description,
-            parameters=parameters or {},
-            status=SkillStatus.ACTIVE,
-            metadata=get_dict(data, "metadata") or {},
+        """注册技能：tool.register 需要 executable，SDK 签名未提供，显式拒绝。"""
+        raise AgentOSError(
+            'tool.register 需要 executable 路径，SDK 签名未提供；'
+            '请使用 api.rpc("tool.register", { tool: {...} })',
+            error_code=CODE_NOT_SUPPORTED,
         )
 
     def update(
@@ -308,91 +118,25 @@ class SkillManager:
         description: str,
         parameters: Optional[Dict[str, Any]]
     ) -> Skill:
-        """
-        更新指定技能的描述和参数。
-
-        Args:
-            skill_id: 技能 ID
-            description: 新描述
-            parameters: 新参数定义
-
-        Returns:
-            Skill: 更新后的技能对象
-
-        Raises:
-            AgentOSError: 参数无效或请求失败
-
-        Example:
-            >>> skill = manager.update(
-            ...     "skill_123",
-            ...     "Updated description",
-            ...     {"input": {"type": "object"}}
-            ... )
-        """
-        if not skill_id:
-            raise AgentOSError("技能ID不能为空", error_code=CODE_MISSING_PARAMETER)
-
-        resp = self._api.put(
-            f"/api/v1/skills/{quote(str(skill_id), safe='')}",
-            {"description": description, "parameters": parameters or {}}
-        )
-
-        data = extract_data_map(resp)
-        if not data:
-            raise AgentOSError("技能更新响应格式异常", error_code=CODE_INVALID_RESPONSE)
-
-        return self._parse_skill_from_map(data, skill_id)
+        """更新技能：tool_d 注册后定义不可变，显式拒绝。"""
+        raise AgentOSError("tool_d 不提供技能更新接口", error_code=CODE_NOT_SUPPORTED)
 
     def delete(self, skill_id: str) -> None:
-        """
-        删除指定技能。
-
-        Args:
-            skill_id: 技能 ID
-
-        Raises:
-            AgentOSError: 参数无效或请求失败
-
-        Example:
-            >>> manager.delete("skill_123")
-        """
-        if not skill_id:
-            raise AgentOSError("技能ID不能为空", error_code=CODE_MISSING_PARAMETER)
-
-        self._api.delete(f"/api/v1/skills/{quote(str(skill_id), safe='')}")
+        """删除技能：tool_d 没有注销/删除 RPC，显式拒绝。"""
+        raise AgentOSError("tool_d 不提供技能删除接口", error_code=CODE_NOT_SUPPORTED)
 
     def get_info(self, skill_id: str) -> SkillInfo:
-        """
-        获取指定技能的只读元信息。
-
-        Args:
-            skill_id: 技能 ID
-
-        Returns:
-            SkillInfo: 技能信息
-
-        Raises:
-            AgentOSError: 参数无效或请求失败
-
-        Example:
-            >>> info = manager.get_info("skill_123")
-            >>> print(info.name)
-            'my_skill'
-        """
+        """获取指定技能的只读元信息（tool.get_tool）。"""
         if not skill_id:
             raise AgentOSError("技能ID不能为空", error_code=CODE_MISSING_PARAMETER)
-
-        resp = self._api.get(f"/api/v1/skills/{quote(str(skill_id), safe='')}/info")
-
-        data = extract_data_map(resp)
-        if not data:
+        data = self._api.rpc("tool.get_tool", {"tool_id": skill_id})
+        if not isinstance(data, dict):
             raise AgentOSError("技能信息响应格式异常", error_code=CODE_INVALID_RESPONSE)
-
         return SkillInfo(
-            name=get_string(data, "skill_name"),
+            name=get_string(data, "name"),
             description=get_string(data, "description"),
-            version=get_string(data, "version"),
-            parameters=get_dict(data, "parameters") or {},
+            version="1.0.0",
+            parameters=_extract_parameters(data) or {},
         )
 
     def validate(
@@ -400,233 +144,120 @@ class SkillManager:
         skill_id: str,
         parameters: Optional[Dict[str, Any]]
     ) -> Tuple[bool, List[str]]:
-        """
-        验证技能参数是否合法。
-
-        Args:
-            skill_id: 技能 ID
-            parameters: 待验证的参数
-
-        Returns:
-            Tuple[bool, List[str]]: (是否有效, 错误列表)
-
-        Raises:
-            AgentOSError: 参数无效或请求失败
-
-        Example:
-            >>> valid, errors = manager.validate("skill_123", {"input": "test"})
-            >>> print(valid)
-            True
-        """
+        """验证技能参数必填项（目录项 input_schema.required，与 tool_d 同源）。"""
         if not skill_id:
             raise AgentOSError("技能ID不能为空", error_code=CODE_MISSING_PARAMETER)
+        found = next((d for d in self._list_defs() if d.get("id") == skill_id), None)
+        if found is None:
+            raise AgentOSError(f"技能不存在或不可见: {skill_id}", error_code=CODE_NOT_FOUND)
 
-        resp = self._api.post(
-            f"/api/v1/skills/{quote(str(skill_id), safe='')}/validate",
-            {"parameters": parameters}
-        )
-
-        data = extract_data_map(resp)
-        if not data:
-            raise AgentOSError("技能验证响应格式异常", error_code=CODE_INVALID_RESPONSE)
-
-        valid = get_bool(data, "valid")
-        errors = []
-        error_list = get_list(data, "errors")
-        for err in error_list:
-            if isinstance(err, str):
-                errors.append(err)
-
-        return valid, errors
+        errors: List[str] = []
+        schema = found.get("input_schema")
+        if isinstance(schema, dict):
+            required = schema.get("required")
+            if isinstance(required, list):
+                params = parameters or {}
+                for key in required:
+                    if isinstance(key, str) and key not in params:
+                        errors.append(f"缺少必填参数: {key}")
+        return len(errors) == 0, errors
 
     def count(self) -> int:
-        """
-        获取技能总数。
-
-        Returns:
-            int: 技能总数
-
-        Example:
-            >>> total = manager.count()
-            >>> print(total)
-            20
-        """
-        resp = self._api.get("/api/v1/skills/count")
-        data = extract_data_map(resp)
-        if not data:
-            return 0
-        return get_int(data, "count")
+        """获取技能总数（tool.list_tools 条目数）。"""
+        return len(self._list_defs())
 
     def count_loaded(self) -> int:
-        """
-        获取已加载技能数。
-
-        Returns:
-            int: 已加载技能数
-
-        Example:
-            >>> loaded = manager.count_loaded()
-            >>> print(loaded)
-            15
-        """
-        resp = self._api.get("/api/v1/skills/count?status=loaded")
-        data = extract_data_map(resp)
-        if not data:
-            return 0
-        return get_int(data, "count")
+        """获取可用技能数。"""
+        return len([d for d in self._list_defs() if d.get("available") is not False])
 
     def search(self, query: str, top_k: int = 10) -> List[Skill]:
-        """
-        搜索技能。
-
-        Args:
-            query: 搜索查询
-            top_k: 返回结果数量
-
-        Returns:
-            List[Skill]: 技能列表
-
-        Raises:
-            AgentOSError: 参数无效或请求失败
-
-        Example:
-            >>> skills = manager.search("data processing", top_k=5)
-        """
+        """搜索技能（按名称/描述子串匹配，服务端无检索 RPC）。"""
         if not query:
             raise AgentOSError("搜索查询不能为空", error_code=CODE_MISSING_PARAMETER)
-
         if top_k <= 0:
             top_k = 10
-
-        path = build_url("/api/v1/skills/search", {
-            "query": query,
-            "top_k": str(top_k),
-        })
-
-        resp = self._api.get(path)
-        return self._parse_skill_list(resp)
+        needle = query.lower()
+        matched = []
+        for d in self._list_defs():
+            name = str(d.get("name") or "").lower()
+            desc = str(d.get("description") or "").lower()
+            if needle in name or needle in desc:
+                matched.append(self._parse_skill(d, ""))
+            if len(matched) >= top_k:
+                break
+        return matched
 
     def batch_execute(
         self,
         requests: List[SkillExecuteRequest]
     ) -> List[SkillResult]:
-        """
-        批量执行多个技能。
-
-        Args:
-            requests: 执行请求列表
-
-        Returns:
-            List[SkillResult]: 执行结果列表
-
-        Raises:
-            AgentOSError: 请求失败
-
-        Example:
-            >>> requests = [
-            ...     SkillExecuteRequest("skill_1", {"input": "a"}),
-            ...     SkillExecuteRequest("skill_2", {"input": "b"}),
-            ... ]
-            >>> results = manager.batch_execute(requests)
-        """
-        results = []
-        for req in requests:
-            result = self.execute(req.skill_id, req.parameters)
-            results.append(result)
-        return results
+        """批量执行多个技能。"""
+        return [self.execute(r.skill_id, r.parameters) for r in requests]
 
     def get_stats(self, skill_id: str) -> Dict[str, int]:
-        """
-        获取指定技能的执行统计数据。
+        """单技能统计：tool_d 只提供全局统计，显式拒绝。"""
+        raise AgentOSError(
+            "tool_d 只提供全局统计，不提供单技能统计",
+            error_code=CODE_NOT_SUPPORTED,
+        )
 
-        Args:
-            skill_id: 技能 ID
+    def _list_defs(self) -> List[Dict[str, Any]]:
+        tools = self._api.rpc("tool.list_tools", {})
+        if not isinstance(tools, list):
+            return []
+        return [t for t in tools if isinstance(t, dict)]
 
-        Returns:
-            Dict[str, int]: 统计数据字典
-
-        Raises:
-            AgentOSError: 参数无效或请求失败
-
-        Example:
-            >>> stats = manager.get_stats("skill_123")
-            >>> print(stats)
-            {'executions': 100, 'successes': 95, 'failures': 5}
-        """
-        if not skill_id:
-            raise AgentOSError("技能ID不能为空", error_code=CODE_MISSING_PARAMETER)
-
-        resp = self._api.get(f"/api/v1/skills/{quote(str(skill_id), safe='')}/stats")
-        data = extract_data_map(resp)
-        if not data:
-            return {}
-        return extract_int_stats(data)
-
-    def _parse_skill_from_map(
-        self,
-        data: Dict[str, Any],
-        fallback_id: str = ""
-    ) -> Skill:
-        """
-        从字典解析 Skill 结构。
-
-        Args:
-            data: 数据字典
-            fallback_id: 默认 ID
-
-        Returns:
-            Skill: 解析的技能对象
-        """
-        skill_id = get_string(data, "skill_id") or fallback_id
+    def _parse_skill(self, data: Dict[str, Any], fallback_id: str = "") -> Skill:
+        skill_id = get_string(data, "id") or fallback_id
+        denied = get_string(data, "denied_reason")
         return Skill(
             id=skill_id,
-            name=get_string(data, "name"),
-            version=get_string(data, "version"),
+            name=get_string(data, "name") or skill_id,
+            version="1.0.0",
             description=get_string(data, "description"),
-            status=SkillStatus(get_string(data, "status") or "active"),
-            parameters=get_dict(data, "parameters") or {},
-            metadata=get_dict(data, "metadata") or {},
-            created_at=parse_time_from_map(data, "created_at"),
+            status=SkillStatus.INACTIVE if data.get("available") is False else SkillStatus.ACTIVE,
+            parameters=_extract_parameters(data) or {},
+            metadata={"deniedReason": denied} if denied else {},
+            created_at=datetime.now(),
         )
 
-    def _parse_skill_list(self, resp: Any) -> List[Skill]:
-        """
-        从 APIResponse 解析 Skill 列表。
-
-        Args:
-            resp: API 响应
-
-        Returns:
-            List[Skill]: 技能列表
-        """
-        data = extract_data_map(resp)
-        if not data:
-            return []
-
-        items = get_list(data, "skills")
-        skills = []
-        for item in items:
-            if isinstance(item, dict):
-                skills.append(self._parse_skill_from_map(item))
-
-        return skills
-
-    def _parse_skill_result(self, resp: Any) -> SkillResult:
-        """
-        从 APIResponse 解析 SkillResult。
-
-        Args:
-            resp: API 响应
-
-        Returns:
-            SkillResult: 执行结果
-        """
-        data = extract_data_map(resp)
-        if not data:
+    def _parse_result(self, data: Any) -> SkillResult:
+        if not isinstance(data, dict):
             raise AgentOSError("技能执行响应格式异常", error_code=CODE_INVALID_RESPONSE)
+        ok = data.get("success") is True or data.get("success") == 1
+        error = ""
+        if not ok:
+            err = data.get("err")
+            if isinstance(err, dict):
+                error = get_string(err, "diag") or get_string(err, "class") or "工具执行失败"
+            elif isinstance(data.get("error_code"), (int, float)):
+                error = f"工具执行失败（错误码 {data.get('error_code')}）"
+            else:
+                error = "工具执行失败"
+        return SkillResult(success=ok, output=data.get("output"), error=error)
 
-        return SkillResult(
-            success=get_bool(data, "success"),
-            output=data.get("output"),
-            error=get_string(data, "error"),
-        )
+
+def _extract_parameters(data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    schema = data.get("input_schema")
+    if isinstance(schema, dict):
+        return schema
+    params = data.get("params")
+    if isinstance(params, list):
+        out: Dict[str, Any] = {}
+        for item in params:
+            if isinstance(item, dict):
+                name = get_string(item, "name")
+                if name:
+                    out[name] = item.get("schema")
+        return out or None
+    return None
+
+
+def _paginate(skills: List[Skill], opts: Optional[ListOptions]) -> List[Skill]:
+    page = 1
+    page_size = 20
+    if opts and opts.pagination:
+        page = max(opts.pagination.page, 1)
+        page_size = max(opts.pagination.page_size, 1)
+    offset = (page - 1) * page_size
+    return skills[offset:offset + page_size]

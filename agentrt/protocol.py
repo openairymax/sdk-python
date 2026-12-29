@@ -116,6 +116,9 @@ class ProtocolClient:
         """
         Auto-detect the appropriate protocol by querying the gateway.
 
+        网关只提供 JSON-RPC 2.0（POST /）与 SSE（/api/v1/agent/run/stream），
+        没有协议注册表端点；以 GET /health 可达性作为唯一判据。
+
         Returns:
             ProtocolDetectionResult with detected type and confidence score.
         """
@@ -123,54 +126,23 @@ class ProtocolClient:
 
         try:
             async with aiohttp.ClientSession() as session:
-                url = f"{self._config.endpoint}/api/v1/protocols"
-                headers = self._build_headers()
-                async with session.get(url, headers=headers, timeout=aiohttp.ClientTimeout(total=10)) as resp:
-                    content_type = resp.content_type or ""
-                    body = await resp.text()
-
-                    confidence = 50.0
-                    detected = ProtocolType.JSONRPC
-                    is_streaming = "event-stream" in content_type
-                    has_binary = False
-
-                    if "json" in content_type:
-                        confidence += 20.0
-                        try:
-                            data = json.loads(body) if body else {}
-                            body_str = json.dumps(data) if isinstance(data, dict) else body or ""
-
-                            if '"tools/call"' in body_str or '"method":"tools/list"' in body_str:
-                                detected = ProtocolType.MCP
-                                confidence += 30.0
-                            elif '"task/delegate"' in body_str or '"agent/discover"' in body_str:
-                                detected = ProtocolType.A2A
-                                confidence += 30.0
-                            elif ('"model"' in body_str and '"choices"' in body_str):
-                                detected = ProtocolType.OPENAI
-                                confidence += 25.0
-                            elif '"jsonrpc"' in body_str:
-                                detected = ProtocolType.JSONRPC
-                                confidence += 40.0
-                        except json.JSONDecodeError:
-                            pass
-
+                url = f"{self._config.endpoint}/health"
+                async with session.get(
+                    url, headers=self._build_headers(),
+                    timeout=aiohttp.ClientTimeout(total=10),
+                ) as resp:
+                    if resp.status >= 400:
+                        return _undetected_result()
                     return ProtocolDetectionResult(
-                        detected_type=detected,
-                        type_name=PROTOCOL_NAMES.get(detected, "unknown"),
-                        confidence=min(confidence, 100.0),
-                        is_streaming=is_streaming,
-                        has_binary_payload=has_binary,
+                        detected_type=ProtocolType.JSONRPC,
+                        type_name=PROTOCOL_NAMES[ProtocolType.JSONRPC],
+                        confidence=100.0,
+                        is_streaming=True,
+                        has_binary_payload=False,
                     )
         except Exception as e:
             logger.warning(f"Protocol detection failed: {e}")
-            return ProtocolDetectionResult(
-                detected_type=ProtocolType.JSONRPC,
-                type_name="jsonrpc",
-                confidence=50.0,
-                is_streaming=False,
-                has_binary_payload=False,
-            )
+            return _undetected_result()
 
     async def send_request(self, method: str,
                            params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -240,12 +212,11 @@ class ProtocolClient:
         """
         Send a streaming request and deliver chunks via callback.
 
-        Args:
-            method: The RPC method name
-            params: Method parameters
-            on_chunk: Async callback receiving each chunk's raw bytes
+        网关唯一流式入口是 POST /api/v1/agent/run/stream，请求体为
+        {"method": "...", "params": {...}}，响应为逐帧 SSE（data: <json>）。
         """
         import aiohttp
+        from .exceptions import AgentOSError, CODE_NOT_SUPPORTED
 
         if not self._config.enable_streaming:
             result = await self.send_request(method, params)
@@ -253,51 +224,64 @@ class ProtocolClient:
                 await on_chunk(json.dumps(result).encode())
             return
 
-        params = params or {}
-        payload = self._build_request_payload(method, params)
+        if self._config.protocol_type != ProtocolType.JSONRPC:
+            raise AgentOSError("网关仅提供 JSON-RPC SSE 流", error_code=CODE_NOT_SUPPORTED)
 
-        url = f"{self._config.endpoint}/rpc"
+        stream_method = _map_stream_method(method)
+        if stream_method is None:
+            raise AgentOSError(
+                f"网关不支持流式方法 {method}（仅 agent.run / task.submit）",
+                error_code=CODE_NOT_SUPPORTED,
+            )
+
+        url = f"{self._config.endpoint}/api/v1/agent/run/stream"
         headers = self._build_headers()
         headers["Accept"] = "text/event-stream"
+        body = {"method": stream_method, "params": params or {}}
 
         async with aiohttp.ClientSession() as session:
             async with session.post(
-                url, data=json.dumps(payload), headers=headers,
+                url, data=json.dumps(body), headers=headers,
                 timeout=aiohttp.ClientTimeout(total=self._config.timeout * 3),
             ) as resp:
+                if resp.status >= 400:
+                    text = await resp.text()
+                    raise AgentOSError(f"SSE HTTP {resp.status}: {text[:200]}")
+                pending = ""
                 async for chunk in resp.content:
-                    if chunk and on_chunk:
-                        await on_chunk(chunk)
+                    pending += chunk.decode("utf-8", errors="replace")
+                    while "\n\n" in pending:
+                        frame, pending = pending.split("\n\n", 1)
+                        payload = _sse_frame_data(frame)
+                        if payload is not None and on_chunk:
+                            await on_chunk(payload.encode("utf-8"))
 
     async def list_protocols(self) -> List[str]:
-        """Query available protocols from the gateway."""
-        import aiohttp
-
-        async with aiohttp.ClientSession() as session:
-            url = f"{self._config.endpoint}/api/v1/protocols"
-            async with session.get(url, headers=self._build_headers(),
-                                   timeout=aiohttp.ClientTimeout(total=5)) as resp:
-                data = await resp.json()
-                return data.get("protocols", [])
+        """Query available protocols from the gateway（仅实现 JSON-RPC 2.0）。"""
+        return [PROTOCOL_NAMES[ProtocolType.JSONRPC]]
 
     async def test_connection(self, protocol_name: str) -> ConnectionTestResult:
         """
         Test connectivity to a specific protocol endpoint.
 
-        Returns:
-            ConnectionTestResult with latency and status information.
+        只有 JSON-RPC 可被探测（GET /health）；其余协议名直接标记为不支持。
         """
         import aiohttp
 
-        url = f"{self._config.endpoint}/api/v1/protocols/{quote(str(protocol_name), safe='')}/test"
-        start = time.monotonic()
+        if protocol_name not in ("jsonrpc", "gateway"):
+            return ConnectionTestResult(
+                protocol=protocol_name,
+                status="unsupported",
+                error="网关仅提供 JSON-RPC 2.0",
+            )
 
+        url = f"{self._config.endpoint}/health"
+        start = time.monotonic()
         try:
             async with aiohttp.ClientSession() as session:
                 async with session.get(url, headers=self._build_headers(),
                                        timeout=aiohttp.ClientTimeout(total=10)) as resp:
                     latency = (time.monotonic() - start) * 1000
-                    body = await resp.text()
                     return ConnectionTestResult(
                         protocol=protocol_name,
                         status="ok" if resp.status < 400 else "error",
@@ -315,13 +299,28 @@ class ProtocolClient:
 
     async def get_capabilities(self, protocol_name: str) -> Dict[str, Any]:
         """Get capabilities of a specific protocol adapter."""
-        import aiohttp
+        from .exceptions import AgentOSError, CODE_NOT_SUPPORTED
 
-        url = f"{self._config.endpoint}/api/v1/protocols/{quote(str(protocol_name), safe='')}/capabilities"
-        async with aiohttp.ClientSession() as session:
-            async with session.get(url, headers=self._build_headers(),
-                                   timeout=aiohttp.ClientTimeout(total=5)) as resp:
-                return await resp.json()
+        if protocol_name not in ("jsonrpc", "gateway"):
+            raise AgentOSError(
+                f"网关未提供 {protocol_name} 协议适配",
+                error_code=CODE_NOT_SUPPORTED,
+            )
+        return {
+            "name": PROTOCOL_NAMES[ProtocolType.JSONRPC],
+            "version": "2.0",
+            "supportedMethods": [
+                "sched.schedule_task", "sched.get_task", "sched.cancel",
+                "sched.get_stats", "mem.write", "mem.get", "mem.search",
+                "mem.recent", "mem.delete", "mem.count", "mem.evolve",
+                "mem.get_stats", "tool.list_tools", "tool.get_tool",
+                "tool.execute_tool", "tool.register", "agent.run",
+                "agent.cancel", "agent.turns",
+            ],
+            "features": ["json-rpc-over-http", "sse-stream"],
+            "streamingSupported": True,
+            "authenticationRequired": False,
+        }
 
     def get_stats(self) -> Dict[str, int]:
         """Return internal statistics about this client instance."""
@@ -342,14 +341,17 @@ class ProtocolClient:
         return headers
 
     def _get_url_path(self) -> str:
-        paths = {
-            ProtocolType.OPENAI: "/v1/chat/completions",
-            ProtocolType.MCP: "/api/v1/invoke",
-            ProtocolType.A2A: "/api/v1/invoke",
-            ProtocolType.JSONRPC: "/rpc",
-            ProtocolType.AUTO_DETECT: "/rpc",
-        }
-        return paths.get(self._config.protocol_type, "/rpc")
+        """JSON-RPC 唯一入口是 POST /；OpenAI/MCP/A2A 路由在网关上不存在。"""
+        from .exceptions import AgentOSError, CODE_NOT_SUPPORTED
+
+        if self._config.protocol_type in (
+            ProtocolType.OPENAI, ProtocolType.MCP, ProtocolType.A2A
+        ):
+            raise AgentOSError(
+                f"网关未提供 {PROTOCOL_NAMES.get(self._config.protocol_type, '')} 适配路由，仅支持 JSON-RPC 2.0",
+                error_code=CODE_NOT_SUPPORTED,
+            )
+        return "/"
 
     def _build_request_payload(self, method: str,
                                params: Dict[str, Any]) -> Dict[str, Any]:
@@ -390,3 +392,34 @@ class ProtocolClient:
             "method": method,
             "params": params,
         }
+
+
+def _undetected_result() -> ProtocolDetectionResult:
+    return ProtocolDetectionResult(
+        detected_type=ProtocolType.JSONRPC,
+        type_name=PROTOCOL_NAMES[ProtocolType.JSONRPC],
+        confidence=0.0,
+        is_streaming=False,
+        has_binary_payload=False,
+    )
+
+
+def _map_stream_method(method: str) -> Optional[str]:
+    mapping = {
+        "agent.run": "agent.run_stream",
+        "agent.run_stream": "agent.run_stream",
+        "task.submit": "task.submit_stream",
+        "task.submit_stream": "task.submit_stream",
+    }
+    return mapping.get(method)
+
+
+def _sse_frame_data(frame: str) -> Optional[str]:
+    """从单帧 SSE 文本中取出 data 行载荷（无 data 行的帧返回 None）。"""
+    data_lines = []
+    for line in frame.split("\n"):
+        if line.startswith("data:"):
+            data_lines.append(line[5:].lstrip(" "))
+    if not data_lines:
+        return None
+    return "\n".join(data_lines)

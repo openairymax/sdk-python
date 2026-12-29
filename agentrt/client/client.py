@@ -35,8 +35,43 @@ from ..exceptions import (
     InvalidResponseError,
     ServerError,
     RateLimitError,
+    CODE_PARSE_ERROR,
+    CODE_INVALID_PARAMETER,
+    CODE_NOT_SUPPORTED,
+    CODE_NOT_FOUND,
+    CODE_SERVER_ERROR,
     http_status_to_error,
 )
+
+RPC_ERROR_CODES = {
+    -32700: CODE_PARSE_ERROR,
+    -32600: CODE_INVALID_PARAMETER,
+    -32601: CODE_NOT_SUPPORTED,
+    -32602: CODE_INVALID_PARAMETER,
+    -32005: CODE_NOT_FOUND,
+}
+
+
+def rpc_error_code(code: Any) -> str:
+    """JSON-RPC 错误码映射为 SDK 错误码"""
+    if isinstance(code, int) and code in RPC_ERROR_CODES:
+        return RPC_ERROR_CODES[code]
+    return CODE_SERVER_ERROR
+
+
+def flatten_numbers(value: Any, out: Optional[Dict[str, float]] = None) -> Dict[str, float]:
+    """递归展平嵌套对象中的数值叶子"""
+    if out is None:
+        out = {}
+    if isinstance(value, dict):
+        for key, child in value.items():
+            if isinstance(child, bool):
+                continue
+            if isinstance(child, (int, float)):
+                out[key] = child
+            elif isinstance(child, dict):
+                flatten_numbers(child, out)
+    return out
 
 T = TypeVar('T')
 logger = logging.getLogger(__name__)
@@ -167,6 +202,12 @@ class APIClient(ABC):
         """执行 HTTP DELETE 请求"""
         pass
 
+    @abstractmethod
+    def rpc(self, method: str, params: Optional[Dict[str, Any]] = None,
+            opts: Optional[RequestOptions] = None) -> Any:
+        """以 JSON-RPC 2.0 调用 daemon 方法（POST /）"""
+        pass
+
 
 class Client(APIClient):
     """AgentRT Python SDK 核心客户端"""
@@ -228,39 +269,63 @@ class Client(APIClient):
         return self._config.endpoint
 
     def health(self) -> HealthStatus:
-        """检查 AgentRT 服务的健康状态"""
-        resp = self.get("/api/v1/health")
-        if not resp.success or not isinstance(resp.data, dict):
+        """检查 AgentRT 服务的健康状态（GET /health）"""
+        data = self._request_json("GET", "/health")
+        if not isinstance(data, dict):
             raise InvalidResponseError("健康检查响应格式异常")
 
-        data = resp.data
+        uptime = data.get("uptime", 0)
+        checks = data.get("checks")
         return HealthStatus(
-            status=data.get("status", "unknown"),
-            version=data.get("version", ""),
-            uptime=data.get("uptime", 0),
-            checks=data.get("checks", {}),
+            status=str(data.get("status", "unknown")),
+            version=str(data.get("version", "")),
+            uptime=int(uptime) if isinstance(uptime, (int, float)) else 0,
+            checks=checks if isinstance(checks, dict) else {},
             timestamp=time.time(),
         )
 
     def metrics(self) -> Metrics:
-        """获取 AgentRT 系统运行指标"""
-        resp = self.get("/api/v1/metrics")
-        if not resp.success or not isinstance(resp.data, dict):
+        """获取 AgentRT 系统运行指标（GET /metrics，递归展平数值叶子）"""
+        data = self._request_json("GET", "/metrics")
+        if not isinstance(data, dict):
             raise InvalidResponseError("指标响应格式异常")
 
-        data = resp.data
+        flat = flatten_numbers(data)
         return Metrics(
-            tasks_total=data.get("tasks_total", 0),
-            tasks_completed=data.get("tasks_completed", 0),
-            tasks_failed=data.get("tasks_failed", 0),
-            memories_total=data.get("memories_total", 0),
-            sessions_active=data.get("sessions_active", 0),
-            skills_loaded=data.get("skills_loaded", 0),
-            cpu_usage=data.get("cpu_usage", 0.0),
-            memory_usage=data.get("memory_usage", 0.0),
-            request_count=data.get("request_count", 0),
-            average_latency_ms=data.get("average_latency_ms", 0.0),
+            tasks_total=int(flat.get("tasks_total", 0)),
+            tasks_completed=int(flat.get("tasks_completed", 0)),
+            tasks_failed=int(flat.get("tasks_failed", 0)),
+            memories_total=int(flat.get("memories_total", 0)),
+            sessions_active=int(flat.get("sessions_active", 0)),
+            skills_loaded=int(flat.get("skills_loaded", 0)),
+            cpu_usage=float(flat.get("cpu_usage", 0.0)),
+            memory_usage=float(flat.get("memory_usage", 0.0)),
+            request_count=int(flat.get("request_count", 0)),
+            average_latency_ms=float(flat.get("average_latency_ms", 0.0)),
         )
+
+    def rpc(self, method: str, params: Optional[Dict[str, Any]] = None,
+            opts: Optional[RequestOptions] = None) -> Any:
+        """以 JSON-RPC 2.0 调用 daemon 方法（POST /）"""
+        envelope = {
+            "jsonrpc": "2.0",
+            "id": self._generate_request_id(),
+            "method": method,
+            "params": params if params is not None else {},
+        }
+        payload = self._request_json("POST", "/", envelope, opts)
+        if not isinstance(payload, dict):
+            raise InvalidResponseError("JSON-RPC 响应格式异常")
+        error = payload.get("error")
+        if error:
+            if isinstance(error, dict):
+                code = error.get("code", 0)
+                message = error.get("message") or f"JSON-RPC {method} 调用失败"
+            else:
+                code = 0
+                message = f"JSON-RPC {method} 调用失败：{error}"
+            raise AgentOSError(message=message, error_code=rpc_error_code(code))
+        return payload.get("result")
 
     def close(self) -> None:
         """关闭客户端"""
@@ -308,20 +373,33 @@ class Client(APIClient):
         opts: Optional[RequestOptions] = None
     ) -> APIResponse:
         """执行底层 HTTP 请求"""
+        data = self._request_json(method, path, body, opts)
+        if isinstance(data, dict):
+            return APIResponse.from_dict(data)
+        return APIResponse(success=True, data=data)
+
+    def _request_json(
+        self,
+        method: str,
+        path: str,
+        body: Any = None,
+        opts: Optional[RequestOptions] = None
+    ) -> Any:
+        """执行底层 HTTP 请求并返回原始 JSON 载荷"""
         request_config = self._prepare_request_config(method, path, body, opts)
         last_error = None
-        
+
         for attempt in range(self._config.max_retries + 1):
             if attempt > 0:
                 self._handle_retry_delay(attempt)
-            
+
             try:
-                return self._execute_single_request(request_config)
+                return self._execute_single_json(request_config)
             except Exception as e:
                 last_error = self._classify_request_error(e, request_config)
                 if not self._is_retryable_error(last_error):
                     raise last_error
-        
+
         raise last_error or NetworkError("未知网络错误")
     
     def _prepare_request_config(
@@ -358,8 +436,8 @@ class Client(APIClient):
         )
         time.sleep(delay)
     
-    def _execute_single_request(self, request_config: Dict[str, Any]) -> APIResponse:
-        """执行单次请求"""
+    def _execute_single_json(self, request_config: Dict[str, Any]) -> Any:
+        """执行单次请求并返回原始 JSON 载荷"""
         response = self._session.request(
             method=request_config['method'],
             url=request_config['url'],
@@ -367,22 +445,20 @@ class Client(APIClient):
             headers=request_config['headers'] if request_config['headers'] else None,
             timeout=request_config['timeout'],
         )
-        
+
         if response.status_code >= 400:
             error = http_status_to_error(response.status_code, response.text)
             if not self._should_retry(response.status_code):
                 raise error
             raise _RetryableError(error)
-        
+
         if len(response.content) > MAX_RESPONSE_BODY_SIZE:
             raise InvalidResponseError("响应体超过最大限制")
-        
+
         try:
-            data = response.json()
+            return response.json()
         except json.JSONDecodeError as e:
             raise InvalidResponseError("响应 JSON 解析失败") from e
-        
-        return APIResponse.from_dict(data)
     
     def _classify_request_error(self, error: Exception, request_config: Dict[str, Any]) -> Exception:
         """分类请求错误"""

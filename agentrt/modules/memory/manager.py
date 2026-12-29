@@ -3,195 +3,152 @@
 
 # AgentRT Python SDK - Memory Manager Implementation
 # Version: 0.1.21
-# Last updated: 2026-03-24
+# Last updated: 2026-12-29
 
 """
 Memory manager implementation for managing memory lifecycle.
 
-Provides comprehensive memory management including write, search,
-update, delete, and batch operations.
+Gateway / mem_d 的真实契约是 POST / 的 JSON-RPC：
+mem.write / mem.get / mem.search / mem.recent / mem.count / mem.delete /
+mem.evolve / mem.get_stats。metadata 在 mem_d 是字符串字段，层级信息随
+metadata 传递；没有 update/clear/按层过滤的服务端 RPC。
 
 Corresponds to Go SDK: modules/memory/manager.go
 """
 
-from urllib.parse import quote
+import json
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 from ...client.client import APIClient
-from ...exceptions import AgentOSError, CODE_MISSING_PARAMETER, CODE_INVALID_RESPONSE
+from ...exceptions import (
+    AgentOSError,
+    CODE_NOT_SUPPORTED,
+    CODE_INVALID_RESPONSE,
+)
 from ...types import Memory, MemoryLayer, MemorySearchResult, ListOptions
 from ...utils import (
-    get_string, get_int, get_float, get_dict, get_list,
-    extract_data_map, build_url, parse_time_from_map, extract_int_stats,
-    validate_and_extract_data, validate_required_string,
+    get_string, get_int, get_float, get_list,
+    parse_time_from_map, validate_required_string,
 )
 
 
 @dataclass
 class MemoryWriteItem:
-    """
-    批量写入时的单条记忆项。
-
-    用于 BatchWrite 操作。
-    """
+    """批量写入时的单条记忆项。"""
     content: str
     layer: MemoryLayer
     metadata: Optional[Dict[str, Any]] = None
 
 
+def _parse_metadata(raw: Any) -> Dict[str, Any]:
+    if isinstance(raw, dict):
+        return dict(raw)
+    if isinstance(raw, str) and raw:
+        try:
+            parsed = json.loads(raw)
+        except ValueError:
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
+    return {}
+
+
+def _parse_layer(raw: Any) -> MemoryLayer:
+    try:
+        return MemoryLayer(str(raw or "L1"))
+    except ValueError:
+        return MemoryLayer.L1
+
+
+def _flatten_ints(value: Any, out: Optional[Dict[str, int]] = None) -> Dict[str, int]:
+    if out is None:
+        out = {}
+    if isinstance(value, dict):
+        for key, child in value.items():
+            if isinstance(child, bool):
+                continue
+            if isinstance(child, int):
+                out[key] = child
+            elif isinstance(child, float) and child.is_integer():
+                out[key] = int(child)
+            elif isinstance(child, dict):
+                _flatten_ints(child, out)
+    return out
+
+
 class MemoryManager:
-    """
-    记忆管理器，管理记忆完整生命周期。
+    """记忆管理器，管理记忆完整生命周期（JSON-RPC 真实契约）。"""
 
-    提供记忆的写入、搜索、更新、删除及统计功能。
-
-    对应 Go SDK: modules/memory/manager.go MemoryManager
-
-    Example:
-        >>> from agentrt.client import Client
-        >>> from agentrt.modules import MemoryManager
-        >>> client = Client()
-        >>> mem_mgr = MemoryManager(client)
-        >>> memory = mem_mgr.write("important fact", MemoryLayer.L1)
-        >>> results = mem_mgr.search("fact", top_k=10)
-    """
-
-    def __init__(self, api: APIClient):
-        """
-        初始化记忆管理器。
-
-        Args:
-            api: APIClient 实例，用于 HTTP 通信
-        """
+    def __init__(self, api: APIClient, config: Optional[Dict[str, Any]] = None):
         self._api = api
+        self._config = config or {}
 
     def write(self, content: str, layer: MemoryLayer) -> Memory:
-        """
-        写入一条新记忆到指定层级。
-
-        Args:
-            content: 记忆内容
-            layer: 记忆层级
-
-        Returns:
-            Memory: 创建的记忆对象
-
-        Raises:
-            AgentOSError: 参数无效或请求失败
-
-        Example:
-            >>> memory = manager.write("important fact", MemoryLayer.L1)
-            >>> print(memory.id)
-            'mem_123'
-        """
+        """写入一条新记忆到指定层级（mem.write）。"""
         return self.write_with_options(content, layer, None)
 
     def write_with_options(
         self,
         content: str,
         layer: MemoryLayer,
-        metadata: Optional[Dict[str, Any]]
+        metadata: Optional[Dict[str, Any]] = None
     ) -> Memory:
-        """
-        使用元数据选项写入新记忆。
-
-        Args:
-            content: 记忆内容
-            layer: 记忆层级
-            metadata: 元数据
-
-        Returns:
-            Memory: 创建的记忆对象
-
-        Raises:
-            AgentOSError: 参数无效或请求失败
-
-        Example:
-            >>> memory = manager.write_with_options(
-            ...     "fact",
-            ...     MemoryLayer.L2,
-            ...     metadata={"source": "user"}
-            ... )
-        """
+        """使用元数据选项写入新记忆（metadata 携带 layer）。"""
         validate_required_string(content, "记忆内容")
+        meta = dict(metadata or {})
+        meta["layer"] = layer.value
+        data = self._api.rpc("mem.write", {"data": content, "metadata": meta})
+        if not isinstance(data, dict) or not get_string(data, "record_id"):
+            raise AgentOSError("记忆写入响应格式异常", error_code=CODE_INVALID_RESPONSE)
 
-        body = {"content": content, "layer": layer.value}
-        if metadata:
-            body["metadata"] = metadata
-
-        resp = self._api.post("/api/v1/memories", body)
-
-        data = validate_and_extract_data(resp, "记忆写入响应格式异常", CODE_INVALID_RESPONSE)
-
+        now = datetime.now()
         return Memory(
-            id=get_string(data, "memory_id"),
+            id=get_string(data, "record_id"),
             content=content,
             layer=layer,
             score=1.0,
-            metadata=metadata or {},
-            created_at=datetime.now(),
-            updated_at=datetime.now(),
+            metadata=meta,
+            created_at=now,
+            updated_at=now,
         )
 
     def get(self, memory_id: str) -> Memory:
-        """
-        获取指定记忆的详细信息。
-
-        Args:
-            memory_id: 记忆 ID
-
-        Returns:
-            Memory: 记忆对象
-
-        Raises:
-            AgentOSError: 参数无效或请求失败
-
-        Example:
-            >>> memory = manager.get("mem_123")
-            >>> print(memory.content)
-            'important fact'
-        """
+        """获取指定记忆的详细信息（mem.get）。"""
         validate_required_string(memory_id, "记忆ID")
-
-        resp = self._api.get(f"/api/v1/memories/{quote(str(memory_id), safe='')}")
-
-        data = validate_and_extract_data(resp, "记忆详情响应格式异常", CODE_INVALID_RESPONSE)
-
-        return self._parse_memory_from_map(data)
+        data = self._api.rpc("mem.get", {"record_id": memory_id})
+        if not isinstance(data, dict):
+            raise AgentOSError("记忆详情响应格式异常", error_code=CODE_INVALID_RESPONSE)
+        return self._parse_memory(data, memory_id)
 
     def search(self, query: str, top_k: int = 10) -> MemorySearchResult:
-        """
-        搜索记忆，返回按相关度排序的结果。
-
-        Args:
-            query: 搜索查询
-            top_k: 返回结果数量
-
-        Returns:
-            MemorySearchResult: 搜索结果
-
-        Raises:
-            AgentOSError: 参数无效或请求失败
-
-        Example:
-            >>> results = manager.search("important", top_k=5)
-            >>> print(len(results.memories))
-            5
-        """
+        """搜索记忆，返回按相关度排序的结果（mem.search + 逐条 mem.get）。"""
         validate_required_string(query, "搜索查询")
+        limit = 10 if top_k <= 0 else max(10, min(100, int(top_k)))
+        data = self._api.rpc("mem.search", {"query": query, "limit": limit})
+        if not isinstance(data, dict):
+            raise AgentOSError("记忆搜索响应格式异常", error_code=CODE_INVALID_RESPONSE)
 
-        if top_k <= 0:
-            top_k = 10
+        memories: List[Memory] = []
+        for hit in get_list(data, "results"):
+            if not isinstance(hit, dict):
+                continue
+            record_id = get_string(hit, "record_id")
+            if not record_id:
+                continue
+            try:
+                record = self.get(record_id)
+            except AgentOSError:
+                continue
+            record.score = get_float(hit, "score")
+            memories.append(record)
 
-        path = build_url("/api/v1/memories/search", {
-            "query": query,
-            "top_k": str(top_k),
-        })
-
-        resp = self._api.get(path)
-        return self._parse_memory_search_result(resp, query, top_k)
+        return MemorySearchResult(
+            memories=memories,
+            total=get_int(data, "total") or len(memories),
+            query=query,
+            top_k=limit,
+        )
 
     def search_by_layer(
         self,
@@ -199,274 +156,100 @@ class MemoryManager:
         layer: MemoryLayer,
         top_k: int = 10
     ) -> MemorySearchResult:
-        """
-        在指定层级内搜索记忆。
-
-        Args:
-            query: 搜索查询
-            layer: 记忆层级
-            top_k: 返回结果数量
-
-        Returns:
-            MemorySearchResult: 搜索结果
-
-        Raises:
-            AgentOSError: 参数无效或请求失败
-
-        Example:
-            >>> results = manager.search_by_layer("fact", MemoryLayer.L1, top_k=5)
-        """
-        validate_required_string(query, "搜索查询")
-
-        if top_k <= 0:
-            top_k = 10
-
-        path = build_url("/api/v1/memories/search", {
-            "query": query,
-            "layer": layer.value,
-            "top_k": str(top_k),
-        })
-
-        resp = self._api.get(path)
-        return self._parse_memory_search_result(resp, query, top_k)
+        """在指定层级内搜索记忆（检索后在客户端按 metadata.layer 过滤）。"""
+        result = self.search(query, top_k)
+        filtered = [m for m in result.memories if m.layer == layer]
+        return MemorySearchResult(
+            memories=filtered,
+            total=result.total,
+            query=query,
+            top_k=result.top_k,
+        )
 
     def update(self, memory_id: str, content: str) -> Memory:
-        """
-        更新指定记忆的内容。
-
-        Args:
-            memory_id: 记忆 ID
-            content: 新内容
-
-        Returns:
-            Memory: 更新后的记忆对象
-
-        Raises:
-            AgentOSError: 参数无效或请求失败
-
-        Example:
-            >>> memory = manager.update("mem_123", "updated content")
-        """
-        validate_required_string(memory_id, "记忆ID")
-
-        resp = self._api.put(f"/api/v1/memories/{quote(str(memory_id), safe='')}", {"content": content})
-
-        data = validate_and_extract_data(resp, "记忆更新响应格式异常", CODE_INVALID_RESPONSE)
-
-        return self._parse_memory_from_map(data)
+        """更新记忆：mem_d 没有更新 RPC，显式拒绝而非假成功。"""
+        raise AgentOSError(
+            "mem_d 不提供记忆更新接口，请 delete 后重新 write",
+            error_code=CODE_NOT_SUPPORTED,
+        )
 
     def delete(self, memory_id: str) -> None:
-        """
-        删除指定记忆。
-
-        Args:
-            memory_id: 记忆 ID
-
-        Raises:
-            AgentOSError: 参数无效或请求失败
-
-        Example:
-            >>> manager.delete("mem_123")
-        """
+        """删除指定记忆（mem.delete）。"""
         validate_required_string(memory_id, "记忆ID")
-
-        self._api.delete(f"/api/v1/memories/{quote(str(memory_id), safe='')}")
+        self._api.rpc("mem.delete", {"record_id": memory_id})
 
     def list(self, opts: Optional[ListOptions] = None) -> List[Memory]:
-        """
-        列出记忆，支持分页和过滤。
-
-        Args:
-            opts: 列表查询选项
-
-        Returns:
-            List[Memory]: 记忆列表
-
-        Example:
-            >>> from agentrt.types import ListOptions, PaginationOptions
-            >>> opts = ListOptions(pagination=PaginationOptions(page=1, page_size=10))
-            >>> memories = manager.list(opts)
-        """
-        path = "/api/v1/memories"
-        if opts:
-            path = build_url(path, opts.to_query_params())
-
-        resp = self._api.get(path)
-        return self._parse_memory_list(resp)
+        """列出最近记忆（mem.recent，默认 50 条）。"""
+        limit = 50
+        if opts and getattr(opts, "pagination", None) is not None:
+            page_size = getattr(opts.pagination, "page_size", 0)
+            if isinstance(page_size, int) and page_size > 0:
+                limit = min(page_size, 1000)
+        data = self._api.rpc("mem.recent", {"limit": limit})
+        if not isinstance(data, dict):
+            return []
+        memories: List[Memory] = []
+        for item in get_list(data, "records"):
+            if isinstance(item, dict):
+                memories.append(self._parse_memory(item, get_string(item, "record_id")))
+        return memories
 
     def list_by_layer(
         self,
         layer: MemoryLayer,
         opts: Optional[ListOptions] = None
     ) -> List[Memory]:
-        """
-        按层级列出记忆。
-
-        Args:
-            layer: 记忆层级
-            opts: 列表查询选项
-
-        Returns:
-            List[Memory]: 记忆列表
-
-        Example:
-            >>> memories = manager.list_by_layer(MemoryLayer.L1)
-        """
-        params = {"layer": layer.value}
-        if opts:
-            params.update(opts.to_query_params())
-
-        resp = self._api.get(build_url("/api/v1/memories", params))
-        return self._parse_memory_list(resp)
+        """按层级列出记忆（mem.recent 后按 metadata.layer 过滤）。"""
+        return [m for m in self.list(opts) if m.layer == layer]
 
     def count(self) -> int:
-        """
-        获取记忆总数。
-
-        Returns:
-            int: 记忆总数
-
-        Example:
-            >>> total = manager.count()
-            >>> print(total)
-            100
-        """
-        resp = self._api.get("/api/v1/memories/count")
-        data = extract_data_map(resp)
-        if not data:
+        """获取记忆总数（mem.count）。"""
+        data = self._api.rpc("mem.count", {})
+        if not isinstance(data, dict):
             return 0
         return get_int(data, "count")
 
     def clear(self) -> None:
-        """
-        清空所有记忆数据。
-
-        Example:
-            >>> manager.clear()
-        """
-        self._api.delete("/api/v1/memories")
-
-    def batch_write(self, memories: List[MemoryWriteItem]) -> List[Memory]:
-        """
-        批量写入多条记忆。
-
-        Args:
-            memories: 记忆项列表
-
-        Returns:
-            List[Memory]: 创建的记忆列表
-
-        Raises:
-            AgentOSError: 请求失败
-
-        Example:
-            >>> items = [
-            ...     MemoryWriteItem("fact1", MemoryLayer.L1),
-            ...     MemoryWriteItem("fact2", MemoryLayer.L2),
-            ... ]
-            >>> memories = manager.batch_write(items)
-        """
-        results = []
-        for item in memories:
-            memory = self.write_with_options(item.content, item.layer, item.metadata)
-            results.append(memory)
-        return results
-
-    def evolve(self) -> None:
-        """
-        触发记忆演化过程（L1→L2→L3→L4 层级升华）。
-
-        Example:
-            >>> manager.evolve()
-        """
-        self._api.post("/api/v1/memories/evolve", None)
-
-    def get_stats(self) -> Dict[str, int]:
-        """
-        获取各层级的记忆统计数据。
-
-        Returns:
-            Dict[str, int]: 统计数据字典
-
-        Example:
-            >>> stats = manager.get_stats()
-            >>> print(stats)
-            {'L1': 50, 'L2': 30, 'L3': 15, 'L4': 5}
-        """
-        resp = self._api.get("/api/v1/memories/stats")
-        data = extract_data_map(resp)
-        if not data:
-            return {}
-        return extract_int_stats(data)
-
-    def _parse_memory_from_map(self, data: Dict[str, Any]) -> Memory:
-        """
-        从字典解析 Memory 结构。
-
-        Args:
-            data: 数据字典
-
-        Returns:
-            Memory: 解析的记忆对象
-        """
-        return Memory(
-            id=get_string(data, "memory_id"),
-            content=get_string(data, "content"),
-            layer=MemoryLayer(get_string(data, "layer") or "L1"),
-            score=get_float(data, "score"),
-            metadata=get_dict(data, "metadata") or {},
-            created_at=parse_time_from_map(data, "created_at"),
-            updated_at=parse_time_from_map(data, "updated_at"),
+        """清空记忆：mem_d 没有批量清空 RPC，显式拒绝。"""
+        raise AgentOSError(
+            "mem_d 不提供批量清空接口，请逐条 delete",
+            error_code=CODE_NOT_SUPPORTED,
         )
 
-    def _parse_memory_list(self, resp: Any) -> List[Memory]:
-        """
-        从 APIResponse 解析 Memory 列表。
+    def batch_write(self, memories: List[MemoryWriteItem]) -> List[Memory]:
+        """批量写入多条记忆。"""
+        return [
+            self.write_with_options(item.content, item.layer, item.metadata)
+            for item in memories
+        ]
 
-        Args:
-            resp: API 响应
+    def evolve(self) -> None:
+        """触发记忆演化（取最近一条记录执行 mem.evolve）。"""
+        data = self._api.rpc("mem.recent", {"limit": 1})
+        records = get_list(data, "records") if isinstance(data, dict) else []
+        if not records or not isinstance(records[0], dict):
+            return
+        record_id = get_string(records[0], "record_id")
+        if record_id:
+            self._api.rpc("mem.evolve", {"record_id": record_id})
 
-        Returns:
-            List[Memory]: 记忆列表
-        """
-        data = extract_data_map(resp)
-        if not data:
-            return []
+    def get_stats(self) -> Dict[str, int]:
+        """获取记忆统计数据（mem.get_stats，递归展平整型叶子）。"""
+        data = self._api.rpc("mem.get_stats", {})
+        if not isinstance(data, dict):
+            return {}
+        return _flatten_ints(data)
 
-        items = get_list(data, "memories")
-        memories = []
-        for item in items:
-            if isinstance(item, dict):
-                memories.append(self._parse_memory_from_map(item))
-
-        return memories
-
-    def _parse_memory_search_result(
-        self,
-        resp: Any,
-        query: str,
-        top_k: int
-    ) -> MemorySearchResult:
-        """
-        从 APIResponse 解析记忆搜索结果。
-
-        Args:
-            resp: API 响应
-            query: 搜索查询
-            top_k: 返回数量
-
-        Returns:
-            MemorySearchResult: 搜索结果
-        """
-        data = extract_data_map(resp)
-        if not data:
-            raise AgentOSError("记忆搜索响应格式异常", error_code=CODE_INVALID_RESPONSE)
-
-        memories = self._parse_memory_list(resp)
-
-        return MemorySearchResult(
-            memories=memories,
-            total=get_int(data, "total"),
-            query=query,
-            top_k=top_k,
+    def _parse_memory(self, data: Dict[str, Any], fallback_id: str = "") -> Memory:
+        metadata = _parse_metadata(data.get("metadata"))
+        created = parse_time_from_map(data, "created_at")
+        updated = parse_time_from_map(data, "updated_at") or created
+        return Memory(
+            id=get_string(data, "record_id") or get_string(data, "memory_id") or fallback_id,
+            content=get_string(data, "data") or get_string(data, "content"),
+            layer=_parse_layer(metadata.get("layer")),
+            score=get_float(data, "score", 1.0),
+            metadata=metadata,
+            created_at=created,
+            updated_at=updated,
         )
