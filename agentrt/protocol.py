@@ -49,7 +49,7 @@ PROTOCOL_NAMES = {
 class ProtocolConfig:
     """Configuration for a protocol client."""
     protocol_type: ProtocolType = ProtocolType.JSONRPC
-    endpoint: str = field(default_factory=lambda: os.environ.get("AGENTRT_ENDPOINT", "http://127.0.0.1:18789"))
+    endpoint: str = field(default_factory=lambda: os.environ.get("AGENTRT_ENDPOINT", "http://127.0.0.1:2027"))
     api_key: Optional[str] = None
     timeout: int = 30
     retry_count: int = 3

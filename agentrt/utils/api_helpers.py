@@ -73,7 +73,7 @@ def handle_api_response(
         InvalidResponseError: JSON 解析失败
     
     Example:
-        >>> response = requests.get("http://localhost:18789/api/v1/tasks")
+        >>> response = requests.get("http://localhost:2027/api/v1/tasks")
         >>> data = handle_api_response(response)
         >>> assert isinstance(data, dict)
     """

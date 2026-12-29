@@ -58,7 +58,7 @@ class ClientConfig:
     
     对应 Go SDK: sdk/go/agentrt/manager.go
     """
-    endpoint: str = field(default_factory=lambda: os.environ.get("AGENTRT_ENDPOINT", "http://127.0.0.1:18789"))
+    endpoint: str = field(default_factory=lambda: os.environ.get("AGENTRT_ENDPOINT", "http://127.0.0.1:2027"))
     timeout: float = 30.0
     max_retries: int = 3
     retry_delay: float = 1.0

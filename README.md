@@ -29,7 +29,7 @@ Python SDK 提供三层 API：
 ```python
 from agentrt import AgentRT
 
-client = AgentRT(endpoint="http://localhost:18789", timeout=30, api_key="key")
+client = AgentRT(endpoint="http://localhost:2027", timeout=30, api_key="key")
 ```
 
 
@@ -76,7 +76,7 @@ sdk-python/
 
 - **Runtime**: Connects to a running Airymax / AgentRT instance (`gateway_d`) over HTTP and JSON-RPC 2.0.
 - **Protocol**: Speaks the AgentsIPC protocol defined in the platform `protocols/` tree.
-- **Configuration**: Resolved from constructor arguments, then environment variables (`AGENTRT_ENDPOINT`, `AGENTRT_TIMEOUT`, `AGENTRT_API_KEY`), then a `http://127.0.0.1:18789` default.
+- **Configuration**: Resolved from constructor arguments, then environment variables (`AGENTRT_ENDPOINT`, `AGENTRT_TIMEOUT`, `AGENTRT_API_KEY`), then a `http://127.0.0.1:2027` default.
 
 ### Downstream
 
@@ -107,7 +107,7 @@ pip install -e ".[test]"
 ```python
 from agentrt import AgentRT
 
-client = AgentRT(endpoint="http://localhost:18789", timeout=30, api_key="key")
+client = AgentRT(endpoint="http://localhost:2027", timeout=30, api_key="key")
 
 task = client.submit_task('{"input": "analyze this data"}')
 result = task.wait(timeout=30)
@@ -125,7 +125,7 @@ import asyncio
 from agentrt import AsyncAgentRT
 
 async def main():
-    client = AsyncAgentRT(endpoint="http://localhost:18789")
+    client = AsyncAgentRT(endpoint="http://localhost:2027")
     try:
         task = await client.submit_task("analyze data")
         result = await task.wait_async(timeout=30)
@@ -142,7 +142,7 @@ asyncio.run(main())
 from agentrt import AgentRT
 from agentrt.hooks import SecurityReminderHook, HookContext
 
-client = AgentRT(endpoint="http://localhost:18789")
+client = AgentRT(endpoint="http://localhost:2027")
 
 # Hooks 为独立生命周期组件（agentrt.hooks），可单独调用：
 hook = SecurityReminderHook()
@@ -165,7 +165,7 @@ from agentrt import AgentRT
 
 # 便捷门面：直接传连接参数
 client = AgentRT(
-    endpoint="http://localhost:18789",
+    endpoint="http://localhost:2027",
     timeout=30.0,
     api_key="your-api-key",
 )
@@ -174,7 +174,7 @@ client = AgentRT(
 from agentrt.client import Client, ClientConfig
 
 config = ClientConfig(
-    endpoint="http://localhost:18789",
+    endpoint="http://localhost:2027",
     timeout=30.0,
     max_retries=3,
     api_key="your-api-key",
