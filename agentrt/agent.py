@@ -17,7 +17,7 @@ import time
 import logging
 import asyncio
 from typing import Optional, Dict, Any, List
-from urllib.parse import quote_plus
+from urllib.parse import quote, quote_plus
 import requests
 import aiohttp
 
@@ -167,7 +167,7 @@ class AgentRT:
         Returns:
             A Memory object.
         """
-        response = self._request("GET", f"/api/v1/memories/{memory_id}")
+        response = self._request("GET", f"/api/v1/memories/{quote(str(memory_id), safe='')}")
         return Memory(
             memory_id=response.get("memory_id"),
             content=response.get("content"),
@@ -185,7 +185,7 @@ class AgentRT:
         Returns:
             True if the memory was deleted successfully.
         """
-        response = self._request("DELETE", f"/api/v1/memories/{memory_id}")
+        response = self._request("DELETE", f"/api/v1/memories/{quote(str(memory_id), safe='')}")
         return response.get("success", False)
     
     def create_session(self) -> Session:
@@ -363,7 +363,7 @@ class AsyncAgentRT:
         Returns:
             A Memory object.
         """
-        response = await self._request("GET", f"/api/v1/memories/{memory_id}")
+        response = await self._request("GET", f"/api/v1/memories/{quote(str(memory_id), safe='')}")
         return Memory(
             memory_id=response.get("memory_id"),
             content=response.get("content"),
@@ -381,7 +381,7 @@ class AsyncAgentRT:
         Returns:
             True if the memory was deleted successfully.
         """
-        response = await self._request("DELETE", f"/api/v1/memories/{memory_id}")
+        response = await self._request("DELETE", f"/api/v1/memories/{quote(str(memory_id), safe='')}")
         return response.get("success", False)
     
     async def create_session(self) -> Session:

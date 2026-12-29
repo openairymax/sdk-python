@@ -12,6 +12,7 @@ AgentRT Python SDK — Protocol Client Module
 @since 0.1.0
 """
 
+from urllib.parse import quote
 from __future__ import annotations
 
 import json
@@ -287,7 +288,7 @@ class ProtocolClient:
         """
         import aiohttp
 
-        url = f"{self._config.endpoint}/api/v1/protocols/{protocol_name}/test"
+        url = f"{self._config.endpoint}/api/v1/protocols/{quote(str(protocol_name), safe='')}/test"
         start = time.monotonic()
 
         try:
@@ -315,7 +316,7 @@ class ProtocolClient:
         """Get capabilities of a specific protocol adapter."""
         import aiohttp
 
-        url = f"{self._config.endpoint}/api/v1/protocols/{protocol_name}/capabilities"
+        url = f"{self._config.endpoint}/api/v1/protocols/{quote(str(protocol_name), safe='')}/capabilities"
         async with aiohttp.ClientSession() as session:
             async with session.get(url, headers=self._build_headers(),
                                    timeout=aiohttp.ClientTimeout(total=5)) as resp:

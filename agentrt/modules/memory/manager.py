@@ -14,6 +14,7 @@ update, delete, and batch operations.
 Corresponds to Go SDK: modules/memory/manager.go
 """
 
+from urllib.parse import quote
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Dict, List, Optional
@@ -154,7 +155,7 @@ class MemoryManager:
         """
         validate_required_string(memory_id, "记忆ID")
 
-        resp = self._api.get(f"/api/v1/memories/{memory_id}")
+        resp = self._api.get(f"/api/v1/memories/{quote(str(memory_id), safe='')}")
 
         data = validate_and_extract_data(resp, "记忆详情响应格式异常", CODE_INVALID_RESPONSE)
 
@@ -248,7 +249,7 @@ class MemoryManager:
         """
         validate_required_string(memory_id, "记忆ID")
 
-        resp = self._api.put(f"/api/v1/memories/{memory_id}", {"content": content})
+        resp = self._api.put(f"/api/v1/memories/{quote(str(memory_id), safe='')}", {"content": content})
 
         data = validate_and_extract_data(resp, "记忆更新响应格式异常", CODE_INVALID_RESPONSE)
 
@@ -269,7 +270,7 @@ class MemoryManager:
         """
         validate_required_string(memory_id, "记忆ID")
 
-        self._api.delete(f"/api/v1/memories/{memory_id}")
+        self._api.delete(f"/api/v1/memories/{quote(str(memory_id), safe='')}")
 
     def list(self, opts: Optional[ListOptions] = None) -> List[Memory]:
         """

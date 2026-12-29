@@ -14,6 +14,7 @@ execution, unloading, and validation operations.
 Corresponds to Go SDK: modules/skill/manager.go
 """
 
+from urllib.parse import quote
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
@@ -85,7 +86,7 @@ class SkillManager:
         if not skill_id:
             raise AgentOSError("技能ID不能为空", error_code=CODE_MISSING_PARAMETER)
 
-        resp = self._api.post(f"/api/v1/skills/{skill_id}/load", None)
+        resp = self._api.post(f"/api/v1/skills/{quote(str(skill_id), safe='')}/load", None)
 
         data = extract_data_map(resp)
         if not data:
@@ -121,7 +122,7 @@ class SkillManager:
         if not skill_id:
             raise AgentOSError("技能ID不能为空", error_code=CODE_MISSING_PARAMETER)
 
-        resp = self._api.get(f"/api/v1/skills/{skill_id}")
+        resp = self._api.get(f"/api/v1/skills/{quote(str(skill_id), safe='')}")
 
         data = extract_data_map(resp)
         if not data:
@@ -156,7 +157,7 @@ class SkillManager:
             raise AgentOSError("技能ID不能为空", error_code=CODE_MISSING_PARAMETER)
 
         resp = self._api.post(
-            f"/api/v1/skills/{skill_id}/execute",
+            f"/api/v1/skills/{quote(str(skill_id), safe='')}/execute",
             {"parameters": parameters}
         )
 
@@ -193,7 +194,7 @@ class SkillManager:
             raise AgentOSError("技能ID不能为空", error_code=CODE_MISSING_PARAMETER)
 
         resp = self._api.post(
-            f"/api/v1/skills/{skill_id}/execute",
+            f"/api/v1/skills/{quote(str(skill_id), safe='')}/execute",
             {"parameters": parameters, "session_id": session_id}
         )
 
@@ -215,7 +216,7 @@ class SkillManager:
         if not skill_id:
             raise AgentOSError("技能ID不能为空", error_code=CODE_MISSING_PARAMETER)
 
-        self._api.post(f"/api/v1/skills/{skill_id}/unload", None)
+        self._api.post(f"/api/v1/skills/{quote(str(skill_id), safe='')}/unload", None)
 
     def list(self, opts: Optional[ListOptions] = None) -> List[Skill]:
         """
@@ -332,7 +333,7 @@ class SkillManager:
             raise AgentOSError("技能ID不能为空", error_code=CODE_MISSING_PARAMETER)
 
         resp = self._api.put(
-            f"/api/v1/skills/{skill_id}",
+            f"/api/v1/skills/{quote(str(skill_id), safe='')}",
             {"description": description, "parameters": parameters or {}}
         )
 
@@ -358,7 +359,7 @@ class SkillManager:
         if not skill_id:
             raise AgentOSError("技能ID不能为空", error_code=CODE_MISSING_PARAMETER)
 
-        self._api.delete(f"/api/v1/skills/{skill_id}")
+        self._api.delete(f"/api/v1/skills/{quote(str(skill_id), safe='')}")
 
     def get_info(self, skill_id: str) -> SkillInfo:
         """
@@ -381,7 +382,7 @@ class SkillManager:
         if not skill_id:
             raise AgentOSError("技能ID不能为空", error_code=CODE_MISSING_PARAMETER)
 
-        resp = self._api.get(f"/api/v1/skills/{skill_id}/info")
+        resp = self._api.get(f"/api/v1/skills/{quote(str(skill_id), safe='')}/info")
 
         data = extract_data_map(resp)
         if not data:
@@ -421,7 +422,7 @@ class SkillManager:
             raise AgentOSError("技能ID不能为空", error_code=CODE_MISSING_PARAMETER)
 
         resp = self._api.post(
-            f"/api/v1/skills/{skill_id}/validate",
+            f"/api/v1/skills/{quote(str(skill_id), safe='')}/validate",
             {"parameters": parameters}
         )
 
@@ -555,7 +556,7 @@ class SkillManager:
         if not skill_id:
             raise AgentOSError("技能ID不能为空", error_code=CODE_MISSING_PARAMETER)
 
-        resp = self._api.get(f"/api/v1/skills/{skill_id}/stats")
+        resp = self._api.get(f"/api/v1/skills/{quote(str(skill_id), safe='')}/stats")
         data = extract_data_map(resp)
         if not data:
             return {}
