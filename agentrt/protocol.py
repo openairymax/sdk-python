@@ -12,8 +12,9 @@ AgentRT Python SDK — Protocol Client Module
 @since 0.1.0
 """
 
-from urllib.parse import quote
 from __future__ import annotations
+
+from urllib.parse import quote
 
 import json
 import logging
