@@ -47,7 +47,7 @@ class AgentRT:
             api_key: Optional API key for authentication.
         """
         if endpoint is None:
-            endpoint = os.environ.get("AGENTRT_ENDPOINT", "http://127.0.0.1:18789")
+            endpoint = os.environ.get("AGENTRT_ENDPOINT", "http://127.0.0.1:2027")
         self.endpoint = endpoint.rstrip('/')
         self.timeout = timeout
         self.api_key = api_key
@@ -235,7 +235,7 @@ class AsyncAgentRT:
             api_key: Optional API key for authentication.
         """
         if endpoint is None:
-            endpoint = os.environ.get("AGENTRT_ENDPOINT", "http://127.0.0.1:18789")
+            endpoint = os.environ.get("AGENTRT_ENDPOINT", "http://127.0.0.1:2027")
         self.endpoint = endpoint.rstrip('/')
         self.timeout = timeout
         self.api_key = api_key

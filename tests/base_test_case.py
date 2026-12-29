@@ -45,7 +45,7 @@ class BaseTestCase:
         """
         self.mock_client = MagicMock(spec=APIClient)
         self.config = ClientConfig(
-            endpoint="http://localhost:18789",
+            endpoint="http://localhost:2027",
             timeout=30.0,
             max_retries=3,
             api_key="test-api-key"

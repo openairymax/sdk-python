@@ -75,7 +75,7 @@ sdk-python/
 
 - **Runtime**: Connects to a running Airymax / AgentRT instance (`gateway_d`) over HTTP and JSON-RPC 2.0.
 - **Protocol**: Speaks the AgentsIPC protocol defined in the platform `protocols/` tree.
-- **Configuration**: Resolved from constructor arguments, then environment variables (`AGENTRT_ENDPOINT`, `AGENTRT_TIMEOUT`, `AGENTRT_API_KEY`), then a `http://127.0.0.1:18789` default.
+- **Configuration**: Resolved from constructor arguments, then environment variables (`AGENTRT_ENDPOINT`, `AGENTRT_TIMEOUT`, `AGENTRT_API_KEY`), then a `http://127.0.0.1:2027` default.
 
 ### Downstream
 
@@ -106,7 +106,7 @@ pip install -e ".[test]"
 ```python
 from agentrt import AgentRT
 
-client = AgentRT(endpoint="http://localhost:18789", timeout=30, api_key="key")
+client = AgentRT(endpoint="http://localhost:2027", timeout=30, api_key="key")
 
 task = client.cognition.submit_task('{"input": "analyze this data"}')
 result = task.wait(timeout=30)
@@ -124,7 +124,7 @@ import asyncio
 from agentrt import AsyncAgentRT
 
 async def main():
-    async with AsyncAgentRT(endpoint="http://localhost:18789") as client:
+    async with AsyncAgentRT(endpoint="http://localhost:2027") as client:
         task = await client.cognition.submit_task("analyze data")
         result = await task.wait(timeout=30)
         print(result.output)
@@ -138,7 +138,7 @@ asyncio.run(main())
 from agentrt import AgentRT
 from agentrt.hooks import SecurityReminderHook, CostTrackerHook, AuditHook
 
-client = AgentRT(endpoint="http://localhost:18789")
+client = AgentRT(endpoint="http://localhost:2027")
 client.register_hook(SecurityReminderHook())
 client.register_hook(CostTrackerHook())
 client.register_hook(AuditHook(log_path="./logs/audit.jsonl"))
@@ -155,7 +155,7 @@ Custom hooks subclass `BaseHook` and override only the lifecycle events they nee
 from agentrt import AgentRT, ClientConfig
 
 config = ClientConfig(
-    endpoint="http://localhost:18789",
+    endpoint="http://localhost:2027",
     timeout=30.0,
     max_retries=3,
     api_key="your-api-key",

@@ -21,7 +21,7 @@ class TestAgentRT(unittest.TestCase):
 
     def setUp(self):
         """Set up test fixtures"""
-        self.endpoint = "http://localhost:18789"
+        self.endpoint = "http://localhost:2027"
 
     @patch('agentrt.agent.requests.Session')
     def test_submit_task(self, mock_session):

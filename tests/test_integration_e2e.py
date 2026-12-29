@@ -33,10 +33,10 @@ class TestConfigClientIntegration(unittest.TestCase):
             plugin_id="test_cfg",
             name="Test",
             version="1.0.0",
-            entry_point="http://localhost:18789",
+            entry_point="http://localhost:2027",
         )
         self.assertEqual(manifest.plugin_id, "test_cfg")
-        self.assertEqual(manifest.entry_point, "http://localhost:18789")
+        self.assertEqual(manifest.entry_point, "http://localhost:2027")
 
     def test_manifest_with_dependencies(self):
         manifest = PluginManifest(

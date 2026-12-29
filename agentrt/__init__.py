@@ -21,7 +21,7 @@ AgentRT Python SDK - AgentRT 系统的生产级 Python 接口
 
 快速入门：
     >>> from agentrt import AgentRT
-    >>> client = AgentRT(endpoint="http://localhost:18789")
+    >>> client = AgentRT(endpoint="http://localhost:2027")
     >>> task = client.submit_task('{"input": "analyze this data"}')
     >>> result = task.wait(timeout=30)
 

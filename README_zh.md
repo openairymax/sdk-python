@@ -75,7 +75,7 @@ sdk-python/
 
 - **运行时**：通过 HTTP 和 JSON-RPC 2.0 连接到运行中的 Airymax / AgentRT 实例（`gateway_d`）。
 - **协议**：使用平台 `protocols/` 中定义的 AgentsIPC 协议。
-- **配置**：依次从构造参数、环境变量（`AGENTRT_ENDPOINT`、`AGENTRT_TIMEOUT`、`AGENTRT_API_KEY`）、默认值 `http://127.0.0.1:18789` 解析。
+- **配置**：依次从构造参数、环境变量（`AGENTRT_ENDPOINT`、`AGENTRT_TIMEOUT`、`AGENTRT_API_KEY`）、默认值 `http://127.0.0.1:2027` 解析。
 
 ### 下游
 
@@ -106,7 +106,7 @@ pip install -e ".[test]"
 ```python
 from agentrt import AgentRT
 
-client = AgentRT(endpoint="http://localhost:18789", timeout=30, api_key="key")
+client = AgentRT(endpoint="http://localhost:2027", timeout=30, api_key="key")
 
 task = client.cognition.submit_task('{"input": "analyze this data"}')
 result = task.wait(timeout=30)
@@ -124,7 +124,7 @@ import asyncio
 from agentrt import AsyncAgentRT
 
 async def main():
-    async with AsyncAgentRT(endpoint="http://localhost:18789") as client:
+    async with AsyncAgentRT(endpoint="http://localhost:2027") as client:
         task = await client.cognition.submit_task("analyze data")
         result = await task.wait(timeout=30)
         print(result.output)
@@ -138,7 +138,7 @@ asyncio.run(main())
 from agentrt import AgentRT
 from agentrt.hooks import SecurityReminderHook, CostTrackerHook, AuditHook
 
-client = AgentRT(endpoint="http://localhost:18789")
+client = AgentRT(endpoint="http://localhost:2027")
 client.register_hook(SecurityReminderHook())
 client.register_hook(CostTrackerHook())
 client.register_hook(AuditHook(log_path="./logs/audit.jsonl"))
@@ -155,7 +155,7 @@ task = client.cognition.submit_task("summarize the report")
 from agentrt import AgentRT, ClientConfig
 
 config = ClientConfig(
-    endpoint="http://localhost:18789",
+    endpoint="http://localhost:2027",
     timeout=30.0,
     max_retries=3,
     api_key="your-api-key",
