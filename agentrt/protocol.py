@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from urllib.parse import quote
 
+import codecs
 import json
 import logging
 import os
@@ -242,19 +243,21 @@ class ProtocolClient:
         async with aiohttp.ClientSession() as session:
             async with session.post(
                 url, data=json.dumps(body), headers=headers,
-                timeout=aiohttp.ClientTimeout(total=self._config.timeout * 3),
+                timeout=aiohttp.ClientTimeout(
+                    total=None, sock_connect=self._config.timeout
+                ),
             ) as resp:
                 if resp.status >= 400:
                     text = await resp.text()
                     raise AgentOSError(f"SSE HTTP {resp.status}: {text[:200]}")
-                pending = ""
+                decoder = _SseIncrementalDecoder()
                 async for chunk in resp.content:
-                    pending += chunk.decode("utf-8", errors="replace")
-                    while "\n\n" in pending:
-                        frame, pending = pending.split("\n\n", 1)
-                        payload = _sse_frame_data(frame)
-                        if payload is not None and on_chunk:
+                    for payload in decoder.feed(chunk):
+                        if on_chunk:
                             await on_chunk(payload.encode("utf-8"))
+                for payload in decoder.flush():
+                    if on_chunk:
+                        await on_chunk(payload.encode("utf-8"))
 
     async def list_protocols(self) -> List[str]:
         """Query available protocols from the gateway（仅实现 JSON-RPC 2.0）。"""
@@ -423,3 +426,32 @@ def _sse_frame_data(frame: str) -> Optional[str]:
     if not data_lines:
         return None
     return "\n".join(data_lines)
+
+
+class _SseIncrementalDecoder:
+    """跨网络分块保持 UTF-8 字符完整，并切分完整 SSE 帧。"""
+
+    __slots__ = ("_decoder", "_pending")
+
+    def __init__(self) -> None:
+        self._decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        self._pending = ""
+
+    def feed(self, chunk: bytes) -> List[str]:
+        self._pending += self._decoder.decode(chunk)
+        payloads: List[str] = []
+        while "\n\n" in self._pending:
+            frame, self._pending = self._pending.split("\n\n", 1)
+            payload = _sse_frame_data(frame)
+            if payload is not None:
+                payloads.append(payload)
+        return payloads
+
+    def flush(self) -> List[str]:
+        self._pending += self._decoder.decode(b"", final=True)
+        if not self._pending.strip():
+            self._pending = ""
+            return []
+        frame, self._pending = self._pending, ""
+        payload = _sse_frame_data(frame)
+        return [payload] if payload is not None else []
