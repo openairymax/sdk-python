@@ -101,7 +101,9 @@ class ProtocolClient:
     Usage::
 
         client = ProtocolClient(ProtocolConfig(protocol_type=ProtocolType.AUTO_DETECT))
-        result = await client.send_request("skill.execute", {"name": "echo"})
+        result = await client.send_request(
+            "tool.execute_tool", {"tool_id": "echo", "params": {}}
+        )
     """
 
     def __init__(self, config: Optional[ProtocolConfig] = None):
@@ -151,7 +153,7 @@ class ProtocolClient:
         Send a unified request through the configured protocol.
 
         Args:
-            method: The RPC method name (e.g., "skill.execute")
+            method: The RPC method name (e.g., "tool.execute_tool")
             params: Method parameters as a dictionary
 
         Returns:
