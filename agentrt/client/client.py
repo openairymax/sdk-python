@@ -43,6 +43,9 @@ from ..exceptions import (
     http_status_to_error,
 )
 
+from .observability import HealthStatus, Metrics, parse_health, parse_metrics
+
+
 RPC_ERROR_CODES = {
     -32700: CODE_PARSE_ERROR,
     -32600: CODE_INVALID_PARAMETER,
@@ -58,20 +61,6 @@ def rpc_error_code(code: Any) -> str:
         return RPC_ERROR_CODES[code]
     return CODE_SERVER_ERROR
 
-
-def flatten_numbers(value: Any, out: Optional[Dict[str, float]] = None) -> Dict[str, float]:
-    """递归展平嵌套对象中的数值叶子"""
-    if out is None:
-        out = {}
-    if isinstance(value, dict):
-        for key, child in value.items():
-            if isinstance(child, bool):
-                continue
-            if isinstance(child, (int, float)):
-                out[key] = child
-            elif isinstance(child, dict):
-                flatten_numbers(child, out)
-    return out
 
 T = TypeVar('T')
 logger = logging.getLogger(__name__)
@@ -152,31 +141,6 @@ class APIResponse:
             data=d.get("data"),
             message=d.get("message", "")
         )
-
-
-@dataclass
-class HealthStatus:
-    """健康检查返回状态"""
-    status: str
-    version: str
-    uptime: int
-    checks: Dict[str, str]
-    timestamp: float
-
-
-@dataclass
-class Metrics:
-    """系统运行指标快照"""
-    tasks_total: int = 0
-    tasks_completed: int = 0
-    tasks_failed: int = 0
-    memories_total: int = 0
-    sessions_active: int = 0
-    skills_loaded: int = 0
-    cpu_usage: float = 0.0
-    memory_usage: float = 0.0
-    request_count: int = 0
-    average_latency_ms: float = 0.0
 
 
 class APIClient(ABC):
@@ -270,39 +234,11 @@ class Client(APIClient):
 
     def health(self) -> HealthStatus:
         """检查 AgentRT 服务的健康状态（GET /health）"""
-        data = self._request_json("GET", "/health")
-        if not isinstance(data, dict):
-            raise InvalidResponseError("健康检查响应格式异常")
-
-        uptime = data.get("uptime", 0)
-        checks = data.get("checks")
-        return HealthStatus(
-            status=str(data.get("status", "unknown")),
-            version=str(data.get("version", "")),
-            uptime=int(uptime) if isinstance(uptime, (int, float)) else 0,
-            checks=checks if isinstance(checks, dict) else {},
-            timestamp=time.time(),
-        )
+        return parse_health(self._request_json("GET", "/health"))
 
     def metrics(self) -> Metrics:
-        """获取 AgentRT 系统运行指标（GET /metrics，递归展平数值叶子）"""
-        data = self._request_json("GET", "/metrics")
-        if not isinstance(data, dict):
-            raise InvalidResponseError("指标响应格式异常")
-
-        flat = flatten_numbers(data)
-        return Metrics(
-            tasks_total=int(flat.get("tasks_total", 0)),
-            tasks_completed=int(flat.get("tasks_completed", 0)),
-            tasks_failed=int(flat.get("tasks_failed", 0)),
-            memories_total=int(flat.get("memories_total", 0)),
-            sessions_active=int(flat.get("sessions_active", 0)),
-            skills_loaded=int(flat.get("skills_loaded", 0)),
-            cpu_usage=float(flat.get("cpu_usage", 0.0)),
-            memory_usage=float(flat.get("memory_usage", 0.0)),
-            request_count=int(flat.get("request_count", 0)),
-            average_latency_ms=float(flat.get("average_latency_ms", 0.0)),
-        )
+        """获取 AgentRT 系统运行指标（GET /metrics）"""
+        return parse_metrics(self._request_json("GET", "/metrics"))
 
     def rpc(self, method: str, params: Optional[Dict[str, Any]] = None,
             opts: Optional[RequestOptions] = None) -> Any:
