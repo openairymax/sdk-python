@@ -1,0 +1,30 @@
+{
+  "status": "operational",
+  "uptime_seconds": 120,
+  "runtime": {
+    "total_tasks": 5,
+    "active_tasks": 2,
+    "queued_tasks": 1,
+    "active_sessions": 3,
+    "registered_agents": 4,
+    "memory_records": 6,
+    "sched_available": true,
+    "mem_available": true
+  },
+  "evolution": {
+    "available": true,
+    "source": "monit",
+    "metrics": {"step": 2}
+  },
+  "gateway": {
+    "requests_total": 10,
+    "requests_failed": 1,
+    "bytes_received": 100,
+    "bytes_sent": 200,
+    "avg_time_ms": 1.5,
+    "min_time_ms": 1,
+    "max_time_ms": 2,
+    "current_concurrent": 1,
+    "peak_concurrent": 2
+  }
+}

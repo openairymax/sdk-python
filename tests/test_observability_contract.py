@@ -3,10 +3,18 @@
 
 """网关 /health 与 /metrics 响应契约测试。"""
 
+import json
 import unittest
+from pathlib import Path
 
 from agentrt.client.client import Client
 from agentrt.exceptions import InvalidResponseError
+
+FIXTURES = Path(__file__).parent / "fixtures"
+
+
+def _fixture(name):
+    return json.loads((FIXTURES / name).read_text(encoding="utf-8"))
 
 REAL_HEALTH = {
     "status": "healthy",
@@ -85,6 +93,29 @@ class ObservabilityContractTest(unittest.TestCase):
         old = {"tasks_total": 5, "tasks_completed": 3, "cpu_usage": 0.5}
         with self.assertRaises(InvalidResponseError):
             _client_with(old).metrics()
+
+    def test_recorded_health_fixture(self):
+        health = _client_with(_fixture("gateway_health.json")).health()
+        self.assertTrue(health.healthy)
+        self.assertEqual(health.epoch, 1760000000)
+
+    def test_recorded_metrics_fixture(self):
+        metrics = _client_with(_fixture("gateway_metrics.json")).metrics()
+        self.assertEqual(metrics.uptime_seconds, 120)
+        self.assertEqual(metrics.runtime.total_tasks, 5)
+        self.assertEqual(metrics.gateway.peak_concurrent, 2)
+
+    def test_mutated_health_fixture_fails(self):
+        payload = _fixture("gateway_health.json")
+        payload["healthy_old"] = payload.pop("healthy")
+        with self.assertRaises(InvalidResponseError):
+            _client_with(payload).health()
+
+    def test_mutated_metrics_fixture_fails(self):
+        payload = _fixture("gateway_metrics.json")
+        payload["runtime"]["total_tasks_old"] = payload["runtime"].pop("total_tasks")
+        with self.assertRaises(InvalidResponseError):
+            _client_with(payload).metrics()
 
 
 if __name__ == "__main__":

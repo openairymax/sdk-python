@@ -1,0 +1,9 @@
+{
+  "status": "healthy",
+  "healthy": true,
+  "service": "gateway",
+  "version": "0.1.21",
+  "build": "local",
+  "epoch": 1760000000,
+  "detail": "ok"
+}
